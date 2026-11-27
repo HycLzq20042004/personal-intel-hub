@@ -1,0 +1,4 @@
+{
+  "encryptedDnsFallback": true,
+  "note": "用户于 2026-11-13 明确授权：仅当系统 DNS 返回代理测试地址时，使用固定 1.1.1.1 的 Cloudflare DNS-over-HTTPS 查询公开来源公网 IP。仅影响本独立应用。"
+}

@@ -1,0 +1,275 @@
+import { chromium } from 'playwright-core';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import { startServer } from '../server.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+const dataDir = path.join(root, '.test-data', 'browser-' + stamp);
+const evidence = path.join(root, 'evidence');
+await mkdir(evidence, { recursive: true });
+
+const synthetic = process.env.PIC_BROWSER_FIXTURE === '1';
+const fixtureFetcher = async () => ({
+  status: 200,
+  url: 'https://api.github.com/repos/microsoft/vscode/releases',
+  headers: {},
+  text: JSON.stringify(
+    [1, 2, 3].map(n => ({
+      name: `【合成测试】编辑器版本 ${n}`,
+      html_url: `https://example.org/synthetic-release-${n}`,
+      body: '仅用于隔离浏览器交互验收的合成内容，不代表外部网站实际信息。API Release 测试。',
+      published_at: `2026-11-0${n}T00:00:00Z`,
+    })),
+  ),
+});
+
+const serverOptions = {
+  port: 0,
+  dataDir,
+  seed: false,
+  schedule: false,
+  ...(synthetic ? { fetcher: fixtureFetcher } : {}),
+};
+
+let app = await startServer(serverOptions);
+const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' });
+page.setDefaultTimeout(20000);
+
+const report = {
+  at: new Date().toISOString(),
+  browser: 'Microsoft Edge / Playwright',
+  realNetwork: !synthetic,
+  fixtureMode: synthetic,
+  data: path.relative(root, dataDir),
+  checks: [],
+  errors: [],
+  badResponses: [],
+};
+
+page.on('pageerror', error => report.errors.push(error.message));
+page.on('console', msg => {
+  if (msg.type() === 'error') report.errors.push('console.error: ' + msg.text());
+});
+page.on('response', res => {
+  if (res.url().startsWith(`http://127.0.0.1:${app.port}`) && res.status() >= 400) {
+    report.badResponses.push(`${res.status()} ${res.url()}`);
+  }
+});
+
+const pass = s => {
+  if (synthetic) s = '[隔离模拟网络，不是真实获取] ' + s.replaceAll('真实', '');
+  report.checks.push(s);
+  console.log('PASS', s);
+};
+
+const route = async hash => {
+  await page.goto(`http://127.0.0.1:${app.port}/#${hash}`);
+  await page.locator('#main h1').waitFor();
+};
+
+const screenshot = async name => {
+  await page.screenshot({ path: path.join(evidence, name + '.png'), fullPage: true });
+};
+
+try {
+  await route('home');
+  await page.getByRole('button', { name: '＋ 添加信息源', exact: true }).first().click();
+  const sourceTitle = synthetic ? '【合成测试】VS Code 交互验收' : 'Node.js 官方博客 RSS';
+  const sourceUrl = synthetic ? 'https://github.com/microsoft/vscode' : 'https://nodejs.org/en/feed/blog.xml';
+  const expectedType = synthetic ? 'GitHub 项目' : 'RSS / Atom';
+  await page.locator('#source-form [name=name]').fill(sourceTitle);
+  await page.locator('#source-form [name=url]').fill(sourceUrl);
+  await page.locator('#detect-hint').filter({ hasText: expectedType }).waitFor();
+  pass('输入网址实时自动识别来源类型');
+
+  await page.locator('#source-form [name=keywords]').fill('Release,API,Node,Security');
+  await page.locator('#source-form [name=notify]').check();
+  await page.locator('#modal').getByRole('button', { name: '测试连接', exact: true }).click();
+  await page.locator('#connection-result').filter({ hasText: '可自动监测' }).waitFor({ timeout: 45000 });
+  pass('真实公开来源连接测试通过');
+
+  await page.getByRole('button', { name: '保存来源', exact: true }).click();
+  await page.locator('#modal').waitFor({ state: 'hidden' });
+
+  await route('sources');
+  const sourceCard = page.locator('.source-card').filter({ hasText: sourceTitle });
+  await sourceCard.getByRole('button', { name: '检查更新', exact: true }).click();
+  await page.locator('.source-card .badge').filter({ hasText: '自动检查成功' }).waitFor({ timeout: 45000 });
+  pass('保存来源后获取真实公开来源更新');
+
+  const list = app.store.items();
+  assert.ok(list.total > 0);
+  report.sample = { title: list.items[0].title, url: list.items[0].url, count: list.total };
+  await screenshot('sources');
+
+  await route('intelligence');
+  await page.locator('.item-card').first().waitFor();
+  assert.equal(await page.locator('.item-card').count(), Math.min(list.total, 30));
+  await page.locator('.tag-chip').first().waitFor();
+  pass('真实更新与匹配标签芯片出现在情报列表');
+
+  await page.getByRole('button', { name: '科研技术', exact: true }).click();
+  await page.getByText('这里还没有信息', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '重置全部筛选', exact: true }).click();
+  await page.locator('.item-card').first().waitFor();
+  await page.locator('#search').fill('this-does-not-exist-123456');
+  await page.getByText('这里还没有信息', { exact: true }).waitFor();
+  await page.locator('[data-action=clear-search]').click();
+  await page.locator('.item-card').first().waitFor();
+  pass('分类、搜索、清空与重置筛选流程');
+  await screenshot('intelligence');
+
+  await page.locator('.bell').click();
+  await page.locator('#notifications .notification-row').first().waitFor();
+  await screenshot('notifications');
+
+  const notificationCount = app.store.counts().notifications;
+  assert.ok(notificationCount > 0);
+  const firstNotification = app.store.notifications()[0];
+  await page.locator('#notifications [data-action=open-notification]').first().click();
+  await page.locator('#modal .detail-title').waitFor();
+  pass('点击真实通知进入对应详情');
+
+  await page.locator('#modal [data-action=read-item]').click();
+  await page.getByRole('button', { name: '标记未读', exact: true }).waitFor();
+  assert.equal(app.store.counts().unread, list.total - 1);
+  assert.equal(app.store.counts().notifications, notificationCount - 1);
+
+  await page.locator('#modal [data-action=favorite-detail]').click();
+  await page.locator('#modal').getByRole('button', { name: '取消收藏', exact: true }).waitFor();
+  pass('详情页原地标记已读与收藏状态保存');
+
+  await page.locator('#item-form [name=category]').selectOption('科研技术');
+  await page.locator('#item-form [name=priority]').selectOption('P0');
+  await page.locator('#item-form [name=tags]').fill('VSCode,Editor');
+  await page.locator('#item-form button[type=submit]').click();
+  await page.locator('#toast').filter({ hasText: '已保存' }).waitFor();
+  const patched = app.store.item(firstNotification.item_id);
+  assert.equal(patched.category, '科研技术');
+  assert.equal(patched.priority, 'P0');
+  pass('详情页分类、标签与 P0 升级持久保存');
+
+  await page.locator('[data-action=close-modal]').click();
+  await page.locator('#modal').waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => location.hash), '#intelligence');
+  pass('关闭详情弹窗自动清理 URL Hash');
+
+  await route('home');
+  await screenshot('home');
+
+  await route('sources');
+  await sourceCard.getByRole('button', { name: '停用', exact: true }).click();
+  await sourceCard.getByRole('button', { name: '启用', exact: true }).waitFor();
+  assert.equal(await sourceCard.getByRole('button', { name: '检查更新', exact: true }).isDisabled(), true);
+  pass('停用来源后禁止检查');
+
+  await sourceCard.getByRole('button', { name: '启用', exact: true }).click();
+  await sourceCard.getByRole('button', { name: '停用', exact: true }).waitFor();
+  app.service.now = () => Date.now() + 120000;
+  await sourceCard.getByRole('button', { name: '检查更新', exact: true }).click();
+  await page
+    .locator('#toast')
+    .filter({ hasText: '检查成功' })
+    .or(page.locator('#toast').filter({ hasText: 'HTTP 304' }))
+    .waitFor({ timeout: 45000 });
+  assert.equal(app.store.items().total, list.total);
+  assert.equal(app.store.notifications().length, notificationCount);
+  pass('重新启用与再次真实获取，不重复生成卡片和通知');
+
+  await sourceCard.getByRole('button', { name: '编辑', exact: true }).click();
+  await page.locator('#source-form [name=name]').fill('项目源 · 已编辑');
+  await page.getByRole('button', { name: '保存来源', exact: true }).click();
+  await page.locator('#modal').waitFor({ state: 'hidden' });
+  await page.reload();
+  await page.getByRole('heading', { name: '项目源 · 已编辑' }).waitFor();
+  pass('编辑来源后刷新持久化');
+
+  await page.getByRole('button', { name: '＋ 添加信息源' }).click();
+  await page.locator('#source-form [name=name]').fill('X 手动关注验证');
+  await page.locator('#source-form [name=url]').fill('https://x.com/thsottiaux');
+  await page.locator('#modal').getByRole('button', { name: '测试连接', exact: true }).click();
+  await page.locator('#connection-result').filter({ hasText: '仅支持手动关注' }).waitFor();
+  await page.getByRole('button', { name: '保存来源', exact: true }).click();
+  await page.locator('#modal').waitFor({ state: 'hidden' });
+  pass('受限社交平台真实显示仅手动，不伪装抓取');
+
+  await route('intelligence');
+  await page.getByRole('button', { name: '手动添加信息', exact: true }).click();
+  await page.locator('#manual-form [name=title]').fill('【合成验收样本】手动输入与截止提醒');
+  await page.locator('#manual-form [name=url]').fill('https://example.org/pic-test-only');
+  await page
+    .locator('#manual-form [name=content]')
+    .fill('这是一条仅用于独立测试数据库的合成样本，不是真实机会，不进入正式应用数据。');
+  await page
+    .locator('#manual-form [name=deadline]')
+    .fill(await page.evaluate(() => new Date(Date.now() + 3600000).toLocaleString('sv-SE').slice(0, 16).replace(' ', 'T')));
+  await page.locator('#manual-form [name=deadlineEvidence]').fill('https://example.org/pic-test-only');
+  await page.getByRole('button', { name: '保存信息', exact: true }).click();
+  await page.locator('#modal').waitFor({ state: 'hidden' });
+  assert.ok(app.store.notifications().some(n => n.priority === 'P0'));
+  pass('手动录入与截止通知（隔离合成样本）');
+
+  const manual = app.store.items({ q: '合成验收样本' }).items[0];
+  await page.locator(`[data-action=detail][data-id="${manual.id}"]`).click();
+  await page.getByRole('button', { name: '忽略', exact: true }).click();
+  await page.getByRole('button', { name: '恢复信息', exact: true }).waitFor();
+  assert.equal(app.store.item(manual.id).ignored, true);
+  await page.locator('[data-action=close-modal]').click();
+  pass('忽略与详情状态原地同步');
+
+  await route('diagnostics');
+  await page.getByRole('link', { name: '导出本地 JSON 备份', exact: true }).waitFor();
+  await page.getByRole('button', { name: '网络与 Token 设置', exact: true }).click();
+  await page.locator('#settings-form').waitFor();
+  await page.locator('[data-action=close-modal]').first().click();
+  await screenshot('diagnostics');
+  pass('运行诊断页、网络配置弹窗与本地备份入口正常渲染');
+
+  const before = app.store.counts();
+  const savedSource = app.store.sources().find(s => s.name === '项目源 · 已编辑');
+  await app.close();
+  app = await startServer(serverOptions);
+  await route('intelligence');
+  assert.deepEqual(app.store.counts(), before);
+  assert.equal(app.store.item(firstNotification.item_id).favorite, true);
+  assert.equal(app.store.source(savedSource.id).name, savedSource.name);
+  pass('服务重启后来源、已读、收藏、P0 与通知完整持久化');
+
+  for (const width of [1024, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const r of ['home', 'intelligence', 'sources', 'diagnostics']) {
+      await route(r);
+      if (r === 'intelligence') await page.locator('.item-card').first().waitFor();
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      assert.equal(overflow, false, `${r} at ${width}`);
+      if (r !== 'diagnostics') await screenshot(`${r}-${width}`);
+    }
+  }
+  pass('1024 与 390 像素四页无横向溢出');
+
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await route('sources');
+  const social = page.locator('.source-card').filter({ hasText: 'X 手动关注验证' });
+  await social.getByRole('button', { name: '删除', exact: true }).click();
+  await page.getByRole('button', { name: '确认删除', exact: true }).click();
+  await social.waitFor({ state: 'detached' });
+  pass('应用内确认弹窗删除来源操作');
+
+  assert.equal(report.errors.length, 0, 'Page/console errors: ' + report.errors.join('; '));
+  assert.equal(report.badResponses.length, 0, 'Bad HTTP responses: ' + report.badResponses.join('; '));
+  pass('浏览器 0 脚本错误且本地资源 0 个 404/500');
+  report.status = 'PASS';
+} catch (error) {
+  report.status = 'FAIL';
+  report.failure = error.stack;
+  await screenshot('browser-failure');
+  throw error;
+} finally {
+  await writeFile(path.join(evidence, 'browser.json'), JSON.stringify(report, null, 2));
+  await browser.close();
+  await app.close();
+}

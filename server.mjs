@@ -1,0 +1,297 @@
+import http from 'node:http';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { Store } from './src/store.mjs';
+import { IntelligenceService } from './src/service.mjs';
+import { PublicError, detectKind, configureNetwork, getNetworkConfig } from './src/network.mjs';
+import { CATEGORIES } from './src/defaults.mjs';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#24684b"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#fff" font-family="Georgia,serif" font-style="italic" font-size="40">i.</text></svg>`;
+
+export async function loadAppConfig(baseDir = root) {
+  let base = {};
+  try {
+    base = JSON.parse(await readFile(path.join(baseDir, 'config.json'), 'utf8'));
+  } catch {
+    base = {};
+  }
+  let local = {};
+  try {
+    local = JSON.parse(await readFile(path.join(baseDir, 'config.local.json'), 'utf8'));
+  } catch {
+    local = {};
+  }
+  return { ...base, ...local };
+}
+
+export async function saveLocalConfig(patch, baseDir = root) {
+  let local = {};
+  try {
+    local = JSON.parse(await readFile(path.join(baseDir, 'config.local.json'), 'utf8'));
+  } catch {
+    local = {};
+  }
+  if (typeof patch.encryptedDnsFallback === 'boolean') {
+    local.encryptedDnsFallback = patch.encryptedDnsFallback;
+  }
+  if (typeof patch.githubToken === 'string') {
+    const trimmed = patch.githubToken.trim();
+    if (trimmed) local.githubToken = trimmed;
+    else delete local.githubToken;
+  }
+  await writeFile(path.join(baseDir, 'config.local.json'), JSON.stringify(local, null, 2) + '\n', 'utf8');
+  const merged = await loadAppConfig(baseDir);
+  configureNetwork(merged);
+  return getNetworkConfig();
+}
+
+async function readBody(request) {
+  let size = 0;
+  const parts = [];
+  for await (const part of request) {
+    size += part.length;
+    if (size > 128 * 1024) throw new PublicError('提交内容过大。', 413);
+    parts.push(part);
+  }
+  try {
+    return JSON.parse(Buffer.concat(parts).toString('utf8') || '{}');
+  } catch {
+    throw new PublicError('提交的 JSON 无效。');
+  }
+}
+
+function tokenMatches(received, expected) {
+  const rb = Buffer.from(String(received || ''), 'utf8');
+  const eb = Buffer.from(expected, 'utf8');
+  return rb.length === eb.length && timingSafeEqual(rb, eb);
+}
+
+export async function startServer({
+  port = 8765,
+  dataDir = path.join(root, 'data'),
+  seed = true,
+  schedule = true,
+  fetcher,
+} = {}) {
+  const config = await loadAppConfig(root);
+  configureNetwork(config);
+  await mkdir(dataDir, { recursive: true });
+  const store = new Store(path.join(dataDir, 'intelligence.sqlite'), { seed });
+  const service = new IntelligenceService(store, { fetcher });
+  const token = randomBytes(32).toString('hex');
+  const startedAt = Date.now();
+  let actualPort = port;
+
+  const server = http.createServer(async (req, res) => {
+    const allowedHosts = [`127.0.0.1:${actualPort}`, `localhost:${actualPort}`];
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cache-Control', 'no-store');
+
+    const send = (status, payload, extraHeaders = {}) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders });
+      res.end(JSON.stringify(payload));
+    };
+
+    try {
+      if (!allowedHosts.includes(req.headers.host)) {
+        throw new PublicError('非法 Host，已拒绝。', 403);
+      }
+      if (req.headers.origin && !allowedHosts.some(h => req.headers.origin === `http://${h}`)) {
+        throw new PublicError('不允许跨站访问。', 403);
+      }
+
+      const url = new URL(req.url, `http://${req.headers.host}`);
+      const pathname = url.pathname;
+
+      if (req.method === 'GET' && !pathname.startsWith('/api/')) {
+        if (pathname === '/favicon.ico') {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        if (pathname === '/favicon.svg') {
+          res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8' });
+          res.end(FAVICON_SVG);
+          return;
+        }
+        const files = { '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css' };
+        const file = files[pathname];
+        if (!file) throw new PublicError('页面不存在。', 404);
+        const bytes = await readFile(path.join(root, 'public', file));
+        const contentType = file.endsWith('.html')
+          ? 'text/html; charset=utf-8'
+          : file.endsWith('.js')
+            ? 'text/javascript; charset=utf-8'
+            : 'text/css; charset=utf-8';
+        res.writeHead(200, { 'Content-Type': contentType });
+        res.end(bytes);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/bootstrap') {
+        send(200, {
+          token,
+          categories: CATEGORIES,
+          sources: store.sources(),
+          counts: store.counts(),
+          stats: store.stats(),
+          network: getNetworkConfig(),
+          version: '1.1.0',
+          monitoring: '仅此本地服务运行期间检查；不随浏览器标签关闭而停止，服务退出后停止。无系统常驻任务。',
+        });
+        return;
+      }
+
+      if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(req.method)) {
+        throw new PublicError('不支持此操作。', 405);
+      }
+
+      if (req.method !== 'GET') {
+        if (!tokenMatches(req.headers['x-local-token'], token)) {
+          throw new PublicError('会话已失效，请刷新页面后再操作。', 403, 'TOKEN_EXPIRED');
+        }
+        if (req.method !== 'DELETE' && !String(req.headers['content-type'] || '').startsWith('application/json')) {
+          throw new PublicError('仅接受 JSON 提交。', 415);
+        }
+      }
+
+      const input = req.method === 'POST' || req.method === 'PATCH' ? await readBody(req) : {};
+
+      if (req.method === 'GET' && pathname === '/api/sources') return send(200, store.sources());
+      if (req.method === 'POST' && pathname === '/api/sources') return send(201, store.saveSource(input));
+      if (req.method === 'POST' && pathname === '/api/sources/test') return send(200, await service.test(input));
+      if (req.method === 'POST' && pathname === '/api/sources/detect') return send(200, { kind: detectKind(input.url) });
+      if (req.method === 'POST' && pathname === '/api/sources/check-all') return send(200, await service.checkAll());
+      if (req.method === 'POST' && pathname === '/api/sources/enable-defaults') {
+        return send(200, store.enableRecommendedDefaults());
+      }
+      if (req.method === 'GET' && pathname === '/api/settings') return send(200, getNetworkConfig());
+      if (req.method === 'PATCH' && pathname === '/api/settings') {
+        return send(200, await saveLocalConfig(input, root));
+      }
+
+      const sm = pathname.match(/^\/api\/sources\/([a-f\d-]+)(\/check)?$/);
+      if (sm) {
+        if (req.method === 'POST' && sm[2]) {
+          return send(200, await service.check(sm[1], { force: input.force === true }));
+        }
+        if (req.method === 'PATCH' && !sm[2]) return send(200, store.saveSource(input, sm[1]));
+        if (req.method === 'DELETE' && !sm[2]) {
+          store.deleteSource(sm[1]);
+          return send(200, { deleted: true });
+        }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/items') {
+        return send(200, store.items(Object.fromEntries(url.searchParams)));
+      }
+      if (req.method === 'POST' && pathname === '/api/items') return send(201, store.manual(input));
+      if (req.method === 'POST' && pathname === '/api/items/read-all') {
+        return send(200, store.markAllRead(input));
+      }
+
+      const im = pathname.match(/^\/api\/items\/([a-f\d-]+)$/);
+      if (im && req.method === 'GET') {
+        const item = store.item(im[1]);
+        if (!item) throw new PublicError('信息不存在。', 404);
+        return send(200, item);
+      }
+      if (im && req.method === 'PATCH') return send(200, store.patchItem(im[1], input));
+
+      if (req.method === 'GET' && pathname === '/api/notifications') return send(200, store.notifications());
+      const nm = pathname.match(/^\/api\/notifications\/([a-f\d-]+|all)$/);
+      if (nm && req.method === 'PATCH') {
+        store.patchNotification(nm[1], input);
+        return send(200, { ok: true });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/counts') return send(200, store.counts());
+
+      if (req.method === 'GET' && pathname === '/api/export') {
+        const stamp = new Date().toISOString().slice(0, 10);
+        return send(200, store.exportData(), {
+          'Content-Disposition': `attachment; filename="personal-intelligence-backup-${stamp}.json"`,
+        });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/diagnostics') {
+        return send(200, {
+          checks: store.db
+            .prepare('SELECT c.*,s.name FROM checks c LEFT JOIN sources s ON c.source_id=s.id ORDER BY c.id DESC LIMIT 100')
+            .all(),
+          sources: store.sources(),
+          stats: store.stats(),
+          network: getNetworkConfig(),
+          scheduler: !!service.timer,
+          ai: '未接入，不产生付费 AI 调用',
+          storage: '独立本地 SQLite；不访问 AgentScope 数据',
+          checksInFlight: service.inFlightCount(),
+          uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
+        });
+      }
+
+      throw new PublicError('接口不存在。', 404);
+    } catch (error) {
+      if (!res.headersSent) {
+        send(error instanceof PublicError ? error.status : 500, {
+          error: error instanceof PublicError ? error.message : '服务处理失败，原有数据不会清空。',
+          code: error.code || 'INTERNAL',
+        });
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  server.requestTimeout = 25000;
+  server.headersTimeout = 10000;
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  actualPort = server.address().port;
+  if (schedule) service.start();
+
+  return {
+    server,
+    store,
+    service,
+    port: actualPort,
+    close: async () => {
+      await new Promise(resolve => server.close(resolve));
+      await service.stop();
+      store.close();
+    },
+  };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const port = Number(process.env.PIC_PORT || 8765);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 5189) {
+    throw new Error('请选择有效且非 5189 的本地端口。');
+  }
+  const app = await startServer({
+    port,
+    dataDir: process.env.PIC_DATA_DIR ? path.resolve(process.env.PIC_DATA_DIR) : undefined,
+    seed: process.env.PIC_SEED !== '0',
+    schedule: process.env.PIC_SCHEDULE !== '0',
+  });
+  console.log(`个人情报中心 http://127.0.0.1:${app.port} — 独立本地应用；Ctrl+C 停止。`);
+  let closing = false;
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, async () => {
+      if (closing) return;
+      closing = true;
+      await app.close();
+      process.exitCode = 0;
+    });
+  }
+}

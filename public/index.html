@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>个人情报中心</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="#home">
+      <span class="brand-mark" aria-hidden="true">i.</span>
+      <span>个人情报中心<small>把注意力留给重要的事</small></span>
+    </a>
+    <nav aria-label="主导航">
+      <a href="#home" data-nav="home">开始</a>
+      <a href="#intelligence" data-nav="intelligence">情报列表</a>
+      <a href="#sources" data-nav="sources">情报源与设置</a>
+      <a href="#diagnostics" data-nav="diagnostics">运行诊断</a>
+    </nav>
+    <button class="bell" data-action="notifications" aria-label="打开通知">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+        <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M9 21h6"/>
+      </svg>
+      <span id="notification-count">0</span>
+    </button>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <p class="empty">正在打开你的情报中心…</p>
+  </main>
+
+  <footer class="site-footer">
+    <span>独立本地应用 · 不连接 AgentScope · 无付费 AI 调用</span>
+    <span>仅在本地服务运行期间检查 · 按 <kbd>/</kbd> 快速搜索</span>
+  </footer>
+
+  <dialog id="modal" aria-labelledby="modal-title">
+    <div id="modal-content" class="dialog-shell"></div>
+  </dialog>
+
+  <dialog id="notifications" class="notification-dialog" aria-labelledby="notification-title">
+    <div id="notification-content" class="dialog-shell"></div>
+  </dialog>
+
+  <div id="toast" popover="manual" role="status" aria-live="polite"></div>
+</body>
+</html>
