@@ -1,19 +1,27 @@
 # 个人情报中心（Personal Intelligence Center）
 
 > 「少一些信息噪声，多一点值得关注。」
+> "Less noise, more signals worth acting on."
+>
+> 中文版在前，English version below.
+
+---
+
+## 中文版
 
 一款纯本地运行的降噪个人情报雷达，基于 **Node.js 24 ESM + 内置 `node:sqlite` + Cheerio + fast-xml-parser** 构建，不依赖云端、不连接 AgentScope、不产生付费 AI 调用，也不会安装系统常驻服务。
 
-## 快速启动
+### 快速启动
 
 1. **双击启动（推荐）**：直接双击根目录的 `打开个人情报中心.cmd`，服务启动后会自动在浏览器打开 `http://127.0.0.1:8765`。
-2. **命令行启动**：
+2. **桌面快捷方式**：可运行 `powershell -ExecutionPolicy Bypass -File scripts/create-desktop-shortcut.ps1` 在 Windows 桌面创建快捷方式。
+3. **命令行启动**：
    ```bash
    npm run open   # 启动本地服务并自动打开浏览器（若已在运行则直接复用）
    npm start      # 仅启动本地服务
    ```
 
-## 核心功能
+### 核心功能
 
 - **多类型公开来源管理**：支持 GitHub Releases、RSS / Atom、普通公开网页正文监测与受限平台手动关注入口，输入网址实时自动识别类型。
 - **低噪与证据驱动**：
@@ -25,7 +33,38 @@
   - 首页概览、情报列表（关键词搜索 `/` 快捷键、标签点击筛选、分类与状态筛选、一键全部已读）、详情页原地标注（支持手动升级 `P0` 与补录截止日期）、通知抽屉、运行诊断与一键导出本地 JSON 备份。
   - 支持「一键检查已启用来源」及手动「立即重试」打破偶发网络退避，且后台周期检查与前台手动操作并发隔离。
 
-## 可选本地配置
+### 项目目录结构
+
+```text
+personal-intel-hub/
+├─ server.mjs                        # 本地 HTTP API 与静态资源服务入口
+├─ config.json                       # 默认运行配置（含 Fake-IP DoH 兜底开关）
+├─ package.json                      # 项目依赖与脚本（Node.js >= 24）
+├─ 打开个人情报中心.cmd               # Windows 双击启动入口
+├─ src/
+│  ├─ collectors.mjs                 # GitHub Releases / RSS / 网页采集器
+│  ├─ extractors.mjs                 # 正文抽取、去噪与实质更新判定
+│  ├─ network.mjs                    # 安全网络请求、SSRF 防护、DoH 与流式解压
+│  ├─ robots.mjs                     # RFC 9309 robots.txt 解析与匹配
+│  ├─ service.mjs                    # 调度、去重、通知与业务编排
+│  ├─ store.mjs                      # 内置 node:sqlite 持久化存储层
+│  └─ defaults.mjs                   # 默认预置来源与初始配置
+├─ public/
+│  ├─ index.html                     # 单页前端界面
+│  ├─ app.js                         # 交互逻辑（搜索、筛选、标注、备份）
+│  └─ style.css                      # 页面样式
+├─ scripts/
+│  ├─ launch-browser.mjs             # 启动/复用本地服务并拉起浏览器
+│  ├─ open-intel-center.vbs          # 无黑窗启动封装
+│  ├─ create-desktop-shortcut.ps1    # Windows 桌面快捷方式生成脚本
+│  └─ intel-center.ico               # 应用图标
+└─ tests/
+   ├─ core.test.mjs                  # 单元与 API 集成测试
+   ├─ live.mjs                       # 真实联网采集验收
+   └─ browser.mjs                    # Playwright / Edge 浏览器 E2E 验收
+```
+
+### 可选本地配置
 
 - **Clash / 代理 Fake-IP 兼容**：项目内置 `config.json` 已开启 `encryptedDnsFallback: true`，仅当系统 DNS 返回 Fake-IP（`198.18.0.0/15` 或 `2001:2::/48`）时通过固定 `1.1.1.1` Cloudflare DoH 解析公网 IP。
 - **提升 GitHub API 配额（可选）**：匿名 GitHub API 共享出口 IP 为 60 次/小时；如需提升至 5,000 次/小时，可设置环境变量 `GITHUB_TOKEN`，或在根目录新建不会被 Git 追踪的 `config.local.json`：
@@ -35,7 +74,7 @@
   }
   ```
 
-## 常用环境变量
+### 常用环境变量
 
 | 变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
@@ -45,11 +84,53 @@
 | `PIC_SCHEDULE` | `1` | 设为 `0` 时关闭后台周期检查 |
 | `GITHUB_TOKEN` | 空 | 可选 GitHub 只读 Token（仅发往 `api.github.com`） |
 
-## 测试与验收
+### 测试与验收
 
 ```bash
 npm test                                    # 运行全部单元与 API 集成测试
 npm run test:live                           # 运行真实联网采集验收（输出 evidence/live.json）
 npm run test:browser                        # 运行真实网络下的 Playwright/Edge E2E 验收
 PIC_BROWSER_FIXTURE=1 npm run test:browser  # 运行隔离模拟网络下的浏览器 E2E 验收
+```
+
+---
+
+## English Version
+
+**Personal Intelligence Center** (`personal-intel-hub`) is a standalone, local-first personal signal radar built with **Node.js 24 ESM + built-in `node:sqlite` + Cheerio + fast-xml-parser**. It runs completely offline/locally with zero cloud dependencies, zero AgentScope coupling, zero paid AI API calls, and no background OS service installation.
+
+### Quick Start
+
+1. **Double-click on Windows (recommended)**: Run `打开个人情报中心.cmd` in the project root to start the server and open `http://127.0.0.1:8765` automatically.
+2. **Desktop Shortcut**: Run `powershell -ExecutionPolicy Bypass -File scripts/create-desktop-shortcut.ps1` to generate a Windows desktop shortcut.
+3. **CLI**:
+   ```bash
+   npm run open   # Start (or reuse) the local server and open the browser
+   npm start      # Start the local server only
+   ```
+
+### Core Features
+
+- **Multi-Source Monitoring**: Supports GitHub Releases, RSS / Atom feeds, public web-page content monitoring, and manual watchlists for restricted platforms, with automatic source-type detection.
+- **Low-Noise & Evidence-Driven**:
+  - Enforces `robots.txt` (strict RFC 9309 matching with ReDoS protection) and SSRF private-network blocking.
+  - Streaming decompression (`gzip` / `deflate` / `br`) with decompressed size caps.
+  - Detects substantive web-page updates (filtering out minor styling churn), resets unread status, and emits versioned notifications.
+  - Deadlines require verified source links and are sorted by urgency within the next 72 hours.
+- **Browser UI**:
+  - Overview dashboard, searchable/filterable feed (`/` search shortcut, tag/category/status filters, mark-all-read), in-place annotations (`P0` escalation & deadline entry), notification drawer, diagnostics, and one-click JSON backup export.
+  - Concurrent isolation between background polling and manual "Check Enabled" / "Retry Now" actions.
+
+### Optional Local Configuration
+
+- **Clash / Proxy Fake-IP Compatibility**: `config.json` enables `encryptedDnsFallback: true` to fall back to Cloudflare DoH (`1.1.1.1`) only when system DNS returns a Fake-IP (`198.18.0.0/15` or `2001:2::/48`).
+- **Higher GitHub API Rate Limit**: Set `GITHUB_TOKEN` or create an untracked `config.local.json` with `{ "githubToken": "github_pat_..." }` to raise the GitHub API limit from 60/hr to 5,000/hr.
+
+### Testing & Verification
+
+```bash
+npm test                                    # Unit and API integration tests
+npm run test:live                           # Live network collection verification (writes evidence/live.json)
+npm run test:browser                        # Playwright/Edge E2E verification against live network
+PIC_BROWSER_FIXTURE=1 npm run test:browser  # Isolated fixture-based browser E2E verification
 ```
