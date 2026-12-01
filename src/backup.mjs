@@ -70,6 +70,16 @@ export function restoreBackup(store, data) {
   return store.tx(() => {
     const sourceIds = new Map();
     const itemIds = new Map();
+    // Independently edited records can converge on identical content. A hash
+    // may identify a cross-database duplicate only when it is unambiguous.
+    const hashCounts = new Map();
+    const backupCanonicals = new Set();
+    for (const item of data.items) {
+      backupCanonicals.add(item?.canonical);
+      hashCounts.set(item?.content_hash, (hashCounts.get(item?.content_hash) || 0) + 1);
+    }
+    const byCanonical = db.prepare('SELECT id FROM items WHERE canonical=?');
+    const byContent = db.prepare("SELECT id,canonical FROM items WHERE mode<>'page' AND content_hash=? LIMIT 2");
     const sources = new Map(store.sources().map(s => [normalizeURL(s.url), s.id]));
     const addSource = insertRows(db, 'sources', sourceFields);
     const addItem = insertRows(db, 'items', itemFields);
@@ -98,8 +108,11 @@ export function restoreBackup(store, data) {
       if (item.canonical !== base && !(item.canonical.startsWith(base) && !base.includes('#') &&
           /^#key=[0-9a-f]{12}$/.test(item.canonical.slice(base.length)))) invalid(label + '.canonical');
       if (Boolean(item.deadline) !== Boolean(item.deadline_evidence)) invalid(label + '.deadline_evidence');
-      const match = db.prepare('SELECT id FROM items WHERE canonical=?').get(item.canonical) ||
-        (item.mode !== 'page' && db.prepare("SELECT id FROM items WHERE mode<>'page' AND content_hash=?").get(item.content_hash));
+      let match = byCanonical.get(item.canonical);
+      if (!match && item.mode !== 'page' && hashCounts.get(item.content_hash) === 1) {
+        const candidates = byContent.all(item.content_hash);
+        if (candidates.length === 1 && !backupCanonicals.has(candidates[0].canonical)) match = candidates[0];
+      }
       const id = match?.id || item.id;
       if (id !== item.id && db.prepare('SELECT 1 FROM items WHERE id=?').get(item.id)) invalid(label + '.id 冲突');
       if (!match && db.prepare('SELECT 1 FROM items WHERE id=?').get(id)) invalid(label + '.id 冲突');

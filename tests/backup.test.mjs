@@ -73,6 +73,27 @@ test('malformed fields and dangling references roll back the entire backup trans
   }
 });
 
+test('restore preserves distinct records whose contents became identical after an edit', t => {
+  const original = new Store(':memory:', { seed: false });
+  const restored = new Store(':memory:', { seed: false });
+  t.after(() => { original.close(); restored.close(); });
+  const source = original.saveSource({ name: 'Archive', url: 'https://example.org/',
+    kind: 'manual', category: 'AI 开发', notify: true });
+  const first = { sourceId: source.id, title: 'Announcement', content: 'First edition', url: source.url + 'a' };
+  const second = { ...first, content: 'Second edition', url: source.url + 'b' };
+  original.manual(first);
+  original.manual(second);
+  original.manual({ ...first, content: second.content });
+  const backup = original.exportData();
+  assert.equal(backup.items.length, 2);
+  assert.equal(backup.items[0].content_hash, backup.items[1].content_hash);
+  assert.equal(restoreBackup(restored, backup).importedItems, 2);
+  assert.equal(restoreBackup(restored, backup).skippedItems, 2);
+  const after = restored.exportData();
+  assert.deepEqual(after.items, backup.items);
+  assert.deepEqual(after.notifications, backup.notifications);
+});
+
 test('import API requires local authorization, bounds JSON, and a restored empty store can restart with seeding', async t => {
   const b = fixture(t);
   const dir = await mkdtemp(path.join(tmpdir(), 'pic-restore-'));
