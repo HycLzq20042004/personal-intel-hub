@@ -5,6 +5,8 @@ import { preserveURL, normalizeURL, detectKind, githubURL, PublicError, validate
 import { plain } from './collectors.mjs';
 
 const hash = s => createHash('sha256').update(s).digest('hex');
+export const contentDigest = (title, content) =>
+  hash(`${title.toLowerCase().replace(/\s+/g, ' ')}\n${content.toLowerCase().replace(/\s+/g, ' ')}`);
 const iso = () => new Date().toISOString();
 const bool = (v, fallback = false) => (v === undefined ? fallback : v === true || v === 1);
 
@@ -184,10 +186,10 @@ export class Store {
     this.db.prepare("INSERT INTO meta VALUES ('migration_version','1')").run();
   }
 
-  recoverChecks() {
+  recoverChecks(sourceId = null) {
     const rows = this.db.prepare(`SELECT s.*, EXISTS (
       SELECT 1 FROM checks WHERE source_id=s.id AND status IN ('failed','authorization','manual','rate_limited')
-    ) AS had_error FROM sources s WHERE status='checking'`).all();
+    ) AS had_error FROM sources s WHERE status='checking' AND (? IS NULL OR s.id=?)`).all(sourceId, sourceId);
     for (const row of rows) {
       const success = Number.isFinite(Date.parse(row.last_success));
       const failed = row.failures > 0 || row.had_error;
@@ -324,7 +326,7 @@ export class Store {
             ? `${canonicalBase}#key=${hash(String(input.entryKey)).slice(0, 12)}`
             : canonicalBase;
         if (!title || !content) continue;
-        const digest = hash(`${title.toLowerCase().replace(/\s+/g, ' ')}\n${content.toLowerCase().replace(/\s+/g, ' ')}`);
+        const digest = contentDigest(title, content);
         const existing =
           this.db.prepare('SELECT * FROM items WHERE canonical=?').get(canonical) ||
           (input.mode !== 'page'
@@ -490,7 +492,7 @@ export class Store {
     }
   }
 
-  item(id) {
+  item(id, historyLimit = 10) {
     const row = this.db.prepare('SELECT * FROM items WHERE id=?').get(id);
     if (!row) return null;
     return {
@@ -501,8 +503,8 @@ export class Store {
       ignored: !!row.ignored,
       sources: this.db.prepare('SELECT source_id AS id,name,url FROM occurrences WHERE item_id=?').all(id),
       changes: this.db
-        .prepare('SELECT at,old_summary,new_summary FROM changes WHERE item_id=? ORDER BY id DESC LIMIT 10')
-        .all(id),
+        .prepare('SELECT at,old_summary,new_summary FROM changes WHERE item_id=? ORDER BY id DESC LIMIT ?')
+        .all(id, historyLimit),
     };
   }
 
@@ -703,8 +705,8 @@ export class Store {
       version: '1.1.0',
       categories: CATEGORIES,
       sources: this.sources(),
-      items: itemIds.map(r => this.item(r.id)),
-      notifications: this.notifications(),
+      items: itemIds.map(r => this.item(r.id, -1)),
+      notifications: this.db.prepare('SELECT * FROM notifications ORDER BY created_at DESC,id').all(),
     };
   }
 }

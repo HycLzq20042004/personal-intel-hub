@@ -3,6 +3,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { restoreBackup } from './src/backup.mjs';
 import { Store } from './src/store.mjs';
 import { IntelligenceService } from './src/service.mjs';
 import { PublicError, detectKind, configureNetwork, getNetworkConfig } from './src/network.mjs';
@@ -48,12 +49,15 @@ export async function saveLocalConfig(patch, baseDir = root) {
   return getNetworkConfig();
 }
 
-async function readBody(request) {
+async function readBody(request, limit = 128 * 1024) {
   let size = 0;
   const parts = [];
-  for await (const part of request) {
+  for await (const part of request.iterator({ destroyOnReturn: false })) {
     size += part.length;
-    if (size > 128 * 1024) throw new PublicError('提交内容过大。', 413);
+    if (size > limit) {
+      request.resume();
+      throw new PublicError('提交内容过大。', 413);
+    }
     parts.push(part);
   }
   try {
@@ -167,7 +171,7 @@ export async function startServer({
         }
       }
 
-      const input = req.method === 'POST' || req.method === 'PATCH' ? await readBody(req) : {};
+      const input = req.method === 'POST' || req.method === 'PATCH' ? await readBody(req, pathname === '/api/import' ? 32 * 1024 * 1024 : undefined) : {};
 
       if (closing) throw new PublicError('服务正在关闭。', 503);
       if (req.method === 'GET' && pathname === '/api/sources') return send(200, store.sources());
@@ -219,6 +223,8 @@ export async function startServer({
       }
 
       if (req.method === 'GET' && pathname === '/api/counts') return send(200, store.counts());
+
+      if (req.method === 'POST' && pathname === '/api/import') return send(200, restoreBackup(store, input));
 
       if (req.method === 'GET' && pathname === '/api/export') {
         const stamp = new Date().toISOString().slice(0, 10);

@@ -516,6 +516,14 @@ async function diagnostics(gen) {
     </div>
 
     <section class="panel">
+      <h2>导入备份 JSON</h2>
+      <p>合并导出的来源、情报和通知。重复情报保留本机已读、收藏与分类设置。</p>
+      <div class="actions"><input type="file" id="backup-file" accept=".json,application/json" aria-label="选择备份 JSON">
+        <button type="button" data-action="import-backup">执行导入</button></div>
+      <p id="import-result" role="status"></p>
+    </section>
+
+    <section class="panel">
       <h2>运行环境与边界</h2>
       <div class="kv-grid">
         <div class="kv-item"><span>加密 DNS 兜底（Clash Fake-IP 兼容）</span><b>${data.network?.encryptedDnsFallback ? '已开启（1.1.1.1 DoH）' : '未开启（使用系统 DNS）'}</b></div>
@@ -1134,6 +1142,20 @@ document.addEventListener('click', async e => {
     b.disabled = true;
     b.setAttribute('aria-busy', 'true');
 
+    if (action === 'import-backup') {
+      const output = $('#import-result');
+      try {
+        const file = $('#backup-file').files[0];
+        if (!file) throw new Error('请先选择备份 JSON 文件。');
+        if (file.size > 32 * 1024 * 1024) throw new Error('文件超过 32 MiB。');
+        const r = await api('/import', 'POST', JSON.parse(await file.text()));
+        output.textContent = `来源新增 ${r.importedSources}、跳过 ${r.skippedSources}。情报新增 ${r.importedItems}、合并 ${r.mergedItems}、跳过 ${r.skippedItems}。通知新增 ${r.importedNotifications}、跳过 ${r.skippedNotifications}。`;
+        await bootstrap();
+      } catch (error) {
+        output.textContent = '导入失败：' + error.message;
+      }
+      return;
+    }
     if (action === 'test-form') {
       const form = $('#source-form');
       if (!form.reportValidity()) return;
