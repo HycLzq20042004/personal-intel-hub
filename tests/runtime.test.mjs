@@ -165,3 +165,21 @@ test('grace deadline bounds a stuck fetch and late completion never writes to cl
   finish({ status: 200, text: '[]', headers: {} });
   assert.equal((await pending).cancelled, true);
 });
+
+test('an occupied port cannot reset a running instance checking its source', async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const dir = await temp(cleanup);
+  let finish;
+  const app = await startServer({ port: 0, dataDir: dir, schedule: false,
+    fetcher: () => new Promise(resolve => { finish = resolve; }) });
+  cleanup.defer(app.close);
+  const src = app.store.sources().find(s => s.kind === 'github');
+  const pending = app.service.check(src.id);
+  try {
+    await assert.rejects(startServer({ port: app.port, dataDir: dir, schedule: false }), { code: 'EADDRINUSE' });
+    assert.equal(app.store.source(src.id).status, 'checking');
+  } finally {
+    finish({ status: 200, text: '[]', headers: {} });
+    await pending;
+  }
+});

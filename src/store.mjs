@@ -221,7 +221,7 @@ export class Store {
     ) AS had_error FROM sources s WHERE status='checking' AND (? IS NULL OR s.id=?)`).all(sourceId, sourceId);
     for (const row of rows) {
       const success = Number.isFinite(Date.parse(row.last_success));
-      const failed = row.failures > 0 || row.had_error;
+      const failed = row.failures > 0 || row.had_error || Boolean(row.last_error?.trim());
       const status = success ? 'ok' : failed ? 'failed' : 'untested';
       const reason = success ? '有历史成功记录' : failed ? '有历史失败记录' : '尚无检查结果';
       const detail = `启动自愈：上次检查中断，${reason}，已复位为 ${status}。`;

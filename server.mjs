@@ -86,9 +86,9 @@ export async function startServer({
   if (port === 5189) throw new Error('端口 5189 已保留。');
   const config = await loadAppConfig(root);
   configureNetwork(config);
-  await mkdir(dataDir, { recursive: true });
-  const store = new Store(path.join(dataDir, 'intelligence.sqlite'), { seed });
-  const service = new IntelligenceService(store, { fetcher });
+  let store;
+  let service;
+  const requests = new Set();
   const token = randomBytes(32).toString('hex');
   const startedAt = Date.now();
   let actualPort = port;
@@ -116,6 +116,15 @@ export async function startServer({
       if (req.headers.origin && !allowedHosts.some(h => req.headers.origin === `http://${h}`)) {
         throw new PublicError('不允许跨站访问。', 403);
       }
+
+      if (closing) return send(503, { error: '服务正在关闭。' }, { Connection: 'close' });
+      if (!service) return send(503, { error: '服务正在初始化。' });
+      const finished = Promise.withResolvers();
+      requests.add(finished.promise);
+      res.once('close', () => {
+        requests.delete(finished.promise);
+        finished.resolve();
+      });
 
       const url = new URL(req.url, `http://${req.headers.host}`);
       const pathname = url.pathname;
@@ -276,20 +285,28 @@ export async function startServer({
     server.listen(port, '127.0.0.1', resolve);
   });
   actualPort = server.address().port;
-  if (schedule) service.start();
+  // Claim the port before migration or stale-check recovery can touch an existing instance's database.
+  try {
+    await mkdir(dataDir, { recursive: true });
+    store = new Store(path.join(dataDir, 'intelligence.sqlite'), { seed });
+    service = new IntelligenceService(store, { fetcher });
+    if (schedule) service.start();
+  } catch (error) {
+    await new Promise(resolve => server.close(resolve));
+    store?.close();
+    throw error;
+  }
 
   function close() {
     closing ??= (async () => {
-      const drained = service.stop();
-      const disconnected = new Promise(resolve => server.close(resolve));
       let timer;
+      const deadline = new Promise(resolve => { timer = setTimeout(resolve, shutdownTimeout); });
       try {
-        await Promise.race([
-          Promise.all([drained, disconnected]),
-          new Promise(resolve => {
-            timer = setTimeout(() => { server.closeAllConnections(); resolve(); }, shutdownTimeout);
-          }),
-        ]);
+        await Promise.race([Promise.all([service.stop(), ...requests]), deadline]);
+        const disconnected = new Promise(resolve => server.close(resolve));
+        await Promise.race([disconnected, deadline]);
+        server.closeAllConnections();
+        await disconnected;
       } finally {
         clearTimeout(timer);
         store.close();
