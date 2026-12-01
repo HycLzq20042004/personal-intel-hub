@@ -589,30 +589,32 @@ test('network failures retain old information, persist backoff, and manual force
 test('sqlite close/reopen persists sources, entries, read/favorites and notifications', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'pic-persistence-'));
   const file = path.join(dir, 'test.sqlite');
-  let s = new Store(file, { seed: false });
-  const source = s.saveSource(cfg);
-  s.ingest(source, [entry]);
-  const id = s.items().items[0].id;
-  s.patchItem(id, { read: true, favorite: true });
-  s.close();
-  s = new Store(file, { seed: false });
+  let s;
   try {
+    s = new Store(file, { seed: false });
+    const source = s.saveSource(cfg);
+    s.ingest(source, [entry]);
+    const id = s.items().items[0].id;
+    s.patchItem(id, { read: true, favorite: true });
+    s.close();
+    s = new Store(file, { seed: false });
     assert.equal(s.sources().length, 1);
     assert.equal(s.item(id).favorite, true);
     assert.equal(s.item(id).read, true);
     assert.equal(s.notifications()[0].read, 1);
     assert.deepEqual(s.counts(), { unread: 0, notifications: 0 });
   } finally {
-    s.close();
+    s?.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
 
 test('HTTP API end-to-end plus favicon, UTF-8 token safety, check-all, read-all, export, diagnostics, CSRF and host guards', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'pic-http-'));
-  const app = await startServer({ port: 0, dataDir: dir, seed: false, schedule: false, fetcher: async () => response });
-  const base = `http://127.0.0.1:${app.port}`;
+  let app;
   try {
+    app = await startServer({ port: 0, dataDir: dir, seed: false, schedule: false, fetcher: async () => response });
+    const base = `http://127.0.0.1:${app.port}`;
     assert.equal((await fetch(base + '/favicon.ico')).status, 204);
     const favSvg = await fetch(base + '/favicon.svg');
     assert.equal(favSvg.status, 200);
@@ -682,7 +684,7 @@ test('HTTP API end-to-end plus favicon, UTF-8 token safety, check-all, read-all,
     assert.ok(page.headers.get('content-security-policy').includes("script-src 'self'"));
     assert.ok((await page.text()).includes('个人情报中心'));
   } finally {
-    await app.close();
+    await app?.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

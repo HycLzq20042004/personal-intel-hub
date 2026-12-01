@@ -43,7 +43,7 @@ personal-intel-hub/
 ├─ 打开个人情报中心.cmd               # Windows 双击启动入口
 ├─ src/
 │  ├─ collectors.mjs                 # GitHub Releases / RSS / 网页采集器
-│  ├─ extractors.mjs                 # 正文抽取、去噪与实质更新判定
+│  ├─ extractors.mjs                 # HKSTP JSON、招聘表格、Imperial JSON、HKU TEC 活动与截止日期
 │  ├─ network.mjs                    # 安全网络请求、SSRF 防护、DoH 与流式解压
 │  ├─ robots.mjs                     # RFC 9309 robots.txt 解析与匹配
 │  ├─ service.mjs                    # 调度、去重、通知与业务编排
@@ -64,9 +64,15 @@ personal-intel-hub/
    └─ browser.mjs                    # Playwright / Edge 浏览器 E2E 验收
 ```
 
+### 运行维护
+
+首次升级时，SQLite 事务按 `meta.migration_version` 迁移可识别的初始默认配置。已编辑来源保留原设置。启动时会将中断的 `checking` 按历史结果复位，原因可在「运行诊断」查看。
+启动执行 PASSIVE checkpoint，正常停服先停调度并等待检查与 HTTP 收尾（最多 15 秒），再执行 TRUNCATE checkpoint 并关闭 SQLite。运行中复制数据库时须使用一致性备份，WAL 模式的离线副本需同时保留主文件、`-wal` 和 `-shm`。
+网页优先解析官方结构化列表及页面声明的订阅，再使用正文快照。HKU TEC 活动按规范网址和标题去重。robots.txt 的 4xx 视为无规则，200 HTML 疑似拦截页时暂停自动采集。过期条目保留详情与收藏入口。
+
 ### 可选本地配置
 
-- **Clash / 代理 Fake-IP 兼容**：项目内置 `config.json` 已开启 `encryptedDnsFallback: true`，仅当系统 DNS 返回 Fake-IP（`198.18.0.0/15` 或 `2001:2::/48`）时通过固定 `1.1.1.1` Cloudflare DoH 解析公网 IP。
+- **Clash / 代理 Fake-IP 兼容**：项目内置 `config.json` 已开启 `encryptedDnsFallback: true`，仅当系统 DNS 返回 Fake-IP（`198.18.0.0/15` 或 `2001:2::/48`）时通过并发请求固定地址 Cloudflare `1.1.1.1` 与阿里 `223.5.5.5`，采用首个验证通过的公网解析结果。
 - **提升 GitHub API 配额（可选）**：匿名 GitHub API 共享出口 IP 为 60 次/小时；如需提升至 5,000 次/小时，可设置环境变量 `GITHUB_TOKEN`，或在根目录新建不会被 Git 追踪的 `config.local.json`：
   ```json
   {
@@ -123,7 +129,7 @@ PIC_BROWSER_FIXTURE=1 npm run test:browser  # 运行隔离模拟网络下的浏�
 
 ### Optional Local Configuration
 
-- **Clash / Proxy Fake-IP Compatibility**: `config.json` enables `encryptedDnsFallback: true` to fall back to Cloudflare DoH (`1.1.1.1`) only when system DNS returns a Fake-IP (`198.18.0.0/15` or `2001:2::/48`).
+- **Clash / Proxy Fake-IP Compatibility**: `config.json` enables `encryptedDnsFallback: true` to fall back to pinned Cloudflare (`1.1.1.1`) and AliDNS (`223.5.5.5`) resolvers only when system DNS returns a Fake-IP (`198.18.0.0/15` or `2001:2::/48`).
 - **Higher GitHub API Rate Limit**: Set `GITHUB_TOKEN` or create an untracked `config.local.json` with `{ "githubToken": "github_pat_..." }` to raise the GitHub API limit from 60/hr to 5,000/hr.
 
 ### Testing & Verification

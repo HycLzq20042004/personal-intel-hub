@@ -10,7 +10,7 @@ export class IntelligenceService {
     // Separate interactive and background concurrency pools so scheduled ticks never block user clicks.
     this.active = new Map();
     this.bgActive = new Map();
-    this.testing = 0;
+    this.tests = new Set();
     this.testTimes = new Map();
     this.timer = null;
     this.bootTimer = null;
@@ -28,17 +28,18 @@ export class IntelligenceService {
     this.closed = true;
     clearTimeout(this.bootTimer);
     clearInterval(this.timer);
-    await Promise.allSettled([...this.active.values(), ...this.bgActive.values()]);
+    await Promise.allSettled([...this.active.values(), ...this.bgActive.values(), ...this.tests]);
   }
 
   inFlightCount() {
-    return this.active.size + this.bgActive.size + this.testing;
+    return this.active.size + this.bgActive.size + this.tests.size;
   }
 
   async test(input) {
+    if (this.closed) throw new PublicError('服务正在关闭。', 503);
     const source = sourceInput(input);
     const now = this.now();
-    if (this.testing + this.active.size >= 3) {
+    if (this.tests.size + this.active.size >= 3) {
       throw new PublicError('正在执行其他手动检查，请稍后再试。', 429);
     }
     if (now - (this.testTimes.get(source.url) || 0) < 60000) {
@@ -47,11 +48,12 @@ export class IntelligenceService {
     // Fixed memory bound; no attacker-controlled unbounded cache.
     if (this.testTimes.size > 1000) this.testTimes.clear();
     this.testTimes.set(source.url, now);
-    this.testing++;
+    const pending = testConnection(source, this.fetcher);
+    this.tests.add(pending);
     try {
-      return await testConnection(source, this.fetcher);
+      return await pending;
     } finally {
-      this.testing--;
+      this.tests.delete(pending);
     }
   }
 
@@ -100,6 +102,7 @@ export class IntelligenceService {
   async run(source) {
     try {
       const result = await collect(source, { fetcher: this.fetcher });
+      if (!this.store.db.isOpen) return { cancelled: true, added: 0, updated: 0 };
       const current = this.store.source(source.id);
       if (!current || !current.enabled || current.revision !== source.revision) {
         if (current) {
@@ -130,6 +133,7 @@ export class IntelligenceService {
       this.store.deadlines(this.now());
       return { ...saved, detail };
     } catch (error) {
+      if (!this.store.db.isOpen) return { cancelled: true, added: 0, updated: 0 };
       const current = this.store.source(source.id);
       const safe =
         error instanceof PublicError
@@ -144,7 +148,7 @@ export class IntelligenceService {
         const status =
           safe.code === 'AUTH_REQUIRED'
             ? 'authorization'
-            : safe.code === 'UNSUPPORTED'
+            : ['UNSUPPORTED', 'ROBOTS_HTML'].includes(safe.code)
               ? 'manual'
               : safe.code === 'RATE_LIMIT'
                 ? 'rate_limited'

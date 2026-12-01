@@ -1,4 +1,4 @@
-import { validateURL } from './network.mjs';
+import { normalizeURL, validateURL } from './network.mjs';
 
 const MONTHS = {
   jan: 0, january: 0,
@@ -227,14 +227,14 @@ export function extractImperialArticlesJson(jsonText, baseUrl) {
 }
 
 export function extractHkuTecEntries($, baseUrl) {
-  const seen = new Set();
   const items = [];
 
   // 1. Direct event cards and headings linking to /event/
   $('h2 a[href*="/event/"], h3 a[href*="/event/"], a[href*="/event/"]').each((_, node) => {
     const a = $(node);
+    if (!a.attr('href')) return;
     const url = safeUrl(a.attr('href'), baseUrl);
-    if (!url || seen.has(url)) return;
+    if (!url) return;
     const container = a.closest('article, .elementor-widget-container, .swiper-slide, .elementor-column, li');
     const containerText = container.text().replace(/\s+/g, ' ').trim();
     let title = a.text().replace(/\s+/g, ' ').trim();
@@ -243,7 +243,6 @@ export function extractHkuTecEntries($, baseUrl) {
       title = heading || containerText.slice(0, 100);
     }
     if (!title || title.length < 4) return;
-    seen.add(url);
     const content = containerText.length >= title.length ? containerText.slice(0, 1500) : title;
     const dl = extractVerbatimDeadline(content);
     items.push({
@@ -259,14 +258,15 @@ export function extractHkuTecEntries($, baseUrl) {
   });
 
   // 2. Call-for-applications banners / slides with explicit deadlines (e.g. DeepTech100+)
-  $('*').each((_, node) => {
+  $('.swiper-slide, .banner, article, section, .elementor-widget-container, div, a[href]').each((_, node) => {
     const el = $(node);
-    if (el.children().length > 8) return;
+    if (el.children().length > 8 || el.find('a[href]').length > 1) return;
     const txt = el.text().replace(/\s+/g, ' ').trim();
     if (!/call for applications|deadline\s*:/i.test(txt) || txt.length > 500 || txt.length < 20) return;
     const a = el.find('a[href]').first().length ? el.find('a[href]').first() : el.closest('a[href]');
+    if (!a.attr('href')) return;
     const url = safeUrl(a.attr('href'), baseUrl);
-    if (!url || seen.has(url)) return;
+    if (!url) return;
     const dl = extractVerbatimDeadline(txt);
     if (!dl) return;
     const cleanTitle = txt
@@ -274,9 +274,8 @@ export function extractHkuTecEntries($, baseUrl) {
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 140);
-    seen.add(url);
     items.push({
-      title: cleanTitle,
+      title: el.find('h1,h2,h3,h4').first().text().trim() || cleanTitle,
       url,
       content: txt,
       publishedAt: null,
@@ -287,7 +286,23 @@ export function extractHkuTecEntries($, baseUrl) {
     });
   });
 
-  return items.slice(0, 20);
+  const unique = [];
+  const titleKey = title => title.normalize('NFKC').toLowerCase()
+    .replace(/\[?call for applications\]?|\bdeadline\s*[:：].*$/gi, '').replace(/\s+/g, ' ').trim();
+  for (const item of items) {
+    const key = titleKey(item.title);
+    const index = unique.findIndex(other => normalizeURL(other.url) === normalizeURL(item.url) ||
+      (key && titleKey(other.title) === key));
+    if (index < 0) unique.push(item);
+    else {
+      const old = unique[index];
+      if ((item.deadline && !old.deadline) ||
+          (Boolean(item.deadline) === Boolean(old.deadline) && item.content.length > old.content.length)) {
+        unique[index] = item;
+      }
+    }
+  }
+  return unique.slice(0, 20);
 }
 
 // Discover official structured sub-feeds declared by the page itself (RSS/Atom, Careers /search/, Imperial JSON).

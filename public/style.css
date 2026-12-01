@@ -499,6 +499,9 @@ p {
   transition: border-color 0.15s ease;
 }
 
+.item-card.expired { background: #f3f4f2; border-color: #d5d8d4; }
+.item-card.expired .card-title { color: #59605b; }
+
 .item-card:hover {
   border-color: #c2d4c4;
 }

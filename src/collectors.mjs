@@ -332,7 +332,7 @@ export async function testConnection(source, fetcher = safeFetch) {
     if (error.code === 'AUTH_REQUIRED') {
       return { capability: 'authorization', label: '需要授权或受 WAF 保护', detail: error.message };
     }
-    if (error.code === 'UNSUPPORTED') {
+    if (['UNSUPPORTED', 'ROBOTS_HTML'].includes(error.code)) {
       return { capability: 'manual', label: '仅支持手动关注', detail: error.message };
     }
     return {

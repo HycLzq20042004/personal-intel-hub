@@ -369,6 +369,7 @@ export async function safeFetch(
     redirects = 4,
     resolver = resolvePublicDNS,
     beforeRequest,
+    robotsRequest = false,
   } = {},
 ) {
   let url = validateURL(value);
@@ -471,6 +472,8 @@ export async function safeFetch(
       url = next;
       continue;
     }
+
+    if (robotsRequest && response.status >= 400 && response.status < 500) return response;
 
     if (
       response.status === 429 ||

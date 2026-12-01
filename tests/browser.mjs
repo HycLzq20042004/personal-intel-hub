@@ -1,14 +1,16 @@
 import { chromium } from 'playwright-core';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { startServer } from '../server.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-const dataDir = path.join(root, '.test-data', 'browser-' + stamp);
-const evidence = path.join(root, 'evidence');
+await using cleanup = new AsyncDisposableStack();
+const dataDir = await mkdtemp(path.join(tmpdir(), 'pic-browser-'));
+cleanup.defer(() => rm(dataDir, { recursive: true, force: true }));
+const evidence = process.env.PIC_EVIDENCE_DIR || path.join(dataDir, 'evidence');
 await mkdir(evidence, { recursive: true });
 
 const synthetic = process.env.PIC_BROWSER_FIXTURE === '1';
@@ -35,7 +37,9 @@ const serverOptions = {
 };
 
 let app = await startServer(serverOptions);
+cleanup.defer(() => app.close());
 const browser = await chromium.launch({ channel: 'msedge', headless: true });
+cleanup.defer(() => browser.close());
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' });
 page.setDefaultTimeout(20000);
 
@@ -270,6 +274,4 @@ try {
   throw error;
 } finally {
   await writeFile(path.join(evidence, 'browser.json'), JSON.stringify(report, null, 2));
-  await browser.close();
-  await app.close();
 }

@@ -151,14 +151,16 @@ function tagList(tags) {
 }
 
 function card(item, compact = false) {
+  const expired = Date.parse(item.deadline) < Date.now();
   const deadlineSoon =
     item.deadline && Date.parse(item.deadline) > Date.now() && Date.parse(item.deadline) <= Date.now() + 72 * 3600000;
-  return `<article class="item-card ${item.read ? '' : 'unread'}" data-item-id="${item.id}">
+  return `<article class="item-card ${expired ? 'expired' : ''} ${item.read ? '' : 'unread'}" data-item-id="${item.id}">
     <div class="card-top">
       <span class="badge ${item.priority === 'P0' ? 'urgent' : ''}">${item.priority === 'P0' ? 'P0 重要提醒' : 'P1 普通更新'}</span>
       <span class="small muted">${esc(item.category)}</span>
       ${item.mode === 'page' ? '<span class="badge neutral">网页正文监测</span>' : ''}
       ${item.mode === 'structured' ? '<span class="badge neutral">结构化条目</span>' : ''}
+      ${expired ? '<span class="badge neutral">已过期</span>' : ''}
       ${deadlineSoon ? '<span class="badge urgent">72h 内截止</span>' : ''}
       ${item.favorite ? '<span class="small">★ 已收藏</span>' : ''}
     </div>

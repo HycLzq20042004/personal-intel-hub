@@ -95,16 +95,18 @@ export async function checkRobots(url, fetcher = safeFetch) {
   const old = cache.get(origin);
   let text = old && old.until > Date.now() ? old.text : null;
   if (text === null) {
-    try {
-      const response = await fetcher(origin + '/robots.txt', { maxBytes: 256 * 1024, timeout: 10000 });
-      // Some sites return their HTML homepage with 200 for missing robots.txt.
-      if (/text\/html/i.test(response.headers['content-type'] || '')) {
-        throw new PublicError('robots.txt 返回网页而非规则，暂不自动访问。', 502, 'UNSUPPORTED');
-      }
+    const response = await fetcher(origin + '/robots.txt', {
+      maxBytes: 256 * 1024, timeout: 10000, robotsRequest: true,
+    });
+    if (response.status >= 400 && response.status < 500) {
+      text = '';
+    } else if (response.status !== 200) {
+      throw new PublicError(`robots.txt 返回 HTTP ${response.status}，暂缓访问。`, 502, 'ROBOTS_UNAVAILABLE');
+    } else if (/text\/html|application\/xhtml/i.test(response.headers['content-type'] || '') ||
+        /^\s*(?:<!--[^]*?-->\s*)*<(?:!doctype\s+html|html|head|body)\b/i.test(response.text)) {
+      throw new PublicError('robots.txt 返回 HTTP 200 HTML（疑似 WAF 或兜底页），无法读取标准 text/plain 规则。请在浏览器人工确认，或切换为手动维护源。', 502, 'ROBOTS_HTML');
+    } else {
       text = response.text;
-    } catch (e) {
-      if (e.code === 'HTTP_404' || e.code === 'HTTP_410') text = '';
-      else throw e;
     }
     if (cache.size > 200) cache.clear();
     cache.set(origin, { text, until: Date.now() + 3600000 });

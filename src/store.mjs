@@ -154,11 +154,56 @@ export class Store {
       );
     `);
 
+    this.checkpoint('PASSIVE');
+    this.tx(() => {
+      this.migrateDefaults();
+      this.recoverChecks();
+    });
     if (seed && !this.db.prepare("SELECT 1 FROM meta WHERE key='seed-v1'").get()) {
       this.tx(() => {
         for (const source of DEFAULT_SOURCES) this.saveSource(source);
         this.db.prepare("INSERT INTO meta VALUES('seed-v1','1')").run();
       });
+    }
+  }
+
+  migrateDefaults() {
+    if (this.db.prepare("SELECT value FROM meta WHERE key='migration_version'").get()) return;
+    // Original seeding inserted these rows in this order in one transaction.
+    // Editing a source increments revision. Check its original slot and its entire configuration.
+    if (this.db.prepare("SELECT 1 FROM meta WHERE key='seed-v1'").get()) {
+      const legacyMinutes = [360, 360, 360, 360, 60, 60, 60, 180, 180, 180, 60, 60, 60, 360, 1440];
+      for (const [index, def] of DEFAULT_SOURCES.entries()) {
+        this.db.prepare(`UPDATE sources SET interval=?, notify=?
+          WHERE rowid=? AND revision=1 AND name=? AND url=? AND kind=? AND category=? AND keywords=?
+          AND enabled=? AND interval IN (?,?) AND notify IN (0,?)`)
+          .run(def.interval, +def.notify, index + 1, def.name, sourceInput(def).url, def.kind,
+            def.category, JSON.stringify(def.keywords), +def.enabled, legacyMinutes[index], def.interval, +def.notify);
+      }
+    }
+    this.db.prepare("INSERT INTO meta VALUES ('migration_version','1')").run();
+  }
+
+  recoverChecks() {
+    const rows = this.db.prepare(`SELECT s.*, EXISTS (
+      SELECT 1 FROM checks WHERE source_id=s.id AND status IN ('failed','authorization','manual','rate_limited')
+    ) AS had_error FROM sources s WHERE status='checking'`).all();
+    for (const row of rows) {
+      const success = Number.isFinite(Date.parse(row.last_success));
+      const failed = row.failures > 0 || row.had_error;
+      const status = success ? 'ok' : failed ? 'failed' : 'untested';
+      const reason = success ? '有历史成功记录' : failed ? '有历史失败记录' : '尚无检查结果';
+      const detail = `启动自愈：上次检查中断，${reason}，已复位为 ${status}。`;
+      this.db.prepare('UPDATE sources SET status=?,detail=? WHERE id=?').run(status, detail, row.id);
+      this.log(row.id, status, detail);
+    }
+  }
+
+  checkpoint(mode) {
+    try {
+      return this.db.prepare(`PRAGMA wal_checkpoint(${mode === 'TRUNCATE' ? 'TRUNCATE' : 'PASSIVE'})`).get();
+    } catch (error) {
+      console.warn('SQLite WAL checkpoint:', error.message);
     }
   }
 
@@ -175,6 +220,8 @@ export class Store {
   }
 
   close() {
+    if (!this.db.isOpen) return;
+    this.checkpoint('TRUNCATE');
     this.db.close();
   }
 

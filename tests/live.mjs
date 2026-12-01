@@ -1,5 +1,6 @@
 // Real network evidence only. No fixtures; no AgentScope reads or writes.
-import { mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../src/store.mjs';
@@ -12,9 +13,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const config = await loadAppConfig(root);
 configureNetwork(config);
 
-const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-const dir = path.join(root, '.test-data', 'live-' + stamp);
-await mkdir(dir, { recursive: true });
+await using cleanup = new AsyncDisposableStack();
+const dir = await mkdtemp(path.join(tmpdir(), 'pic-live-'));
+cleanup.defer(() => rm(dir, { recursive: true, force: true }));
 await mkdir(path.join(root, 'evidence'), { recursive: true });
 
 const store = new Store(path.join(dir, 'intelligence.sqlite'), { seed: false });
@@ -112,6 +113,7 @@ try {
 
 if (report.persistence) {
   const again = new Store(path.join(dir, 'intelligence.sqlite'), { seed: false });
+  cleanup.defer(() => again.close());
   const item = again.item(report.persistence.itemId);
   report.persistence.after = again.counts();
   report.persistence.read = item.read;

@@ -75,7 +75,10 @@ export async function startServer({
   seed = true,
   schedule = true,
   fetcher,
+  shutdownTimeout = 15000,
+  onClosed,
 } = {}) {
+  if (port === 5189) throw new Error('端口 5189 已保留。');
   const config = await loadAppConfig(root);
   configureNetwork(config);
   await mkdir(dataDir, { recursive: true });
@@ -84,6 +87,7 @@ export async function startServer({
   const token = randomBytes(32).toString('hex');
   const startedAt = Date.now();
   let actualPort = port;
+  let closing;
 
   const server = http.createServer(async (req, res) => {
     const allowedHosts = [`127.0.0.1:${actualPort}`, `localhost:${actualPort}`];
@@ -165,6 +169,7 @@ export async function startServer({
 
       const input = req.method === 'POST' || req.method === 'PATCH' ? await readBody(req) : {};
 
+      if (closing) throw new PublicError('服务正在关闭。', 503);
       if (req.method === 'GET' && pathname === '/api/sources') return send(200, store.sources());
       if (req.method === 'POST' && pathname === '/api/sources') return send(201, store.saveSource(input));
       if (req.method === 'POST' && pathname === '/api/sources/test') return send(200, await service.test(input));
@@ -260,17 +265,27 @@ export async function startServer({
   actualPort = server.address().port;
   if (schedule) service.start();
 
-  return {
-    server,
-    store,
-    service,
-    port: actualPort,
-    close: async () => {
-      await new Promise(resolve => server.close(resolve));
-      await service.stop();
-      store.close();
-    },
-  };
+  function close() {
+    closing ??= (async () => {
+      const drained = service.stop();
+      const disconnected = new Promise(resolve => server.close(resolve));
+      let timer;
+      try {
+        await Promise.race([
+          Promise.all([drained, disconnected]),
+          new Promise(resolve => {
+            timer = setTimeout(() => { server.closeAllConnections(); resolve(); }, shutdownTimeout);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+        store.close();
+        onClosed?.();
+      }
+    })();
+    return closing;
+  }
+  return { server, store, service, port: actualPort, close };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -280,18 +295,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   const app = await startServer({
     port,
+    onClosed: () => process.exit(0),
     dataDir: process.env.PIC_DATA_DIR ? path.resolve(process.env.PIC_DATA_DIR) : undefined,
     seed: process.env.PIC_SEED !== '0',
     schedule: process.env.PIC_SCHEDULE !== '0',
   });
   console.log(`个人情报中心 http://127.0.0.1:${app.port} — 独立本地应用；Ctrl+C 停止。`);
-  let closing = false;
-  for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.on(signal, async () => {
-      if (closing) return;
-      closing = true;
-      await app.close();
-      process.exitCode = 0;
-    });
-  }
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, app.close);
 }
