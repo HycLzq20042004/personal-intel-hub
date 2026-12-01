@@ -3,4 +3,5 @@ data/
 .test-data/
 evidence/
 config.local.json
+config.local.json.*.tmp
 *.log

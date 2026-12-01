@@ -1,7 +1,10 @@
 import http from 'node:http';
+import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { aiConfig } from './src/ai.mjs';
+import { AnalysisQueue } from './src/ai-queue.mjs';
 import { markdownBrief } from './src/brief.mjs';
 import manifest from './package.json' with { type: 'json' };
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -27,16 +30,17 @@ export async function loadAppConfig(baseDir = root) {
   } catch {
     local = {};
   }
-  return { ...base, ...local };
+  return { ...base, ...local, ai: aiConfig({}, local.ai) };
 }
 
-export async function saveLocalConfig(patch, baseDir = root) {
+function saveLocalConfig(patch, baseDir, currentAI) {
   let local = {};
   try {
-    local = JSON.parse(await readFile(path.join(baseDir, 'config.local.json'), 'utf8'));
-  } catch {
-    local = {};
+    local = JSON.parse(readFileSync(path.join(baseDir, 'config.local.json'), 'utf8'));
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw new PublicError('本地配置无法读取，未保存。',500);
   }
+  if ('ai' in patch) local.ai = aiConfig(currentAI, patch.ai);
   if (typeof patch.encryptedDnsFallback === 'boolean') {
     local.encryptedDnsFallback = patch.encryptedDnsFallback;
   }
@@ -45,10 +49,11 @@ export async function saveLocalConfig(patch, baseDir = root) {
     if (trimmed) local.githubToken = trimmed;
     else delete local.githubToken;
   }
-  await writeFile(path.join(baseDir, 'config.local.json'), JSON.stringify(local, null, 2) + '\n', 'utf8');
-  const merged = await loadAppConfig(baseDir);
-  configureNetwork(merged);
-  return getNetworkConfig();
+  const file = path.join(baseDir, 'config.local.json');
+  const temporary = file + '.' + randomBytes(8).toString('hex') + '.tmp';
+  writeFileSync(temporary, JSON.stringify(local, null, 2) + '\n', { mode: 0o600 });
+  renameSync(temporary, file);
+  return local;
 }
 
 async function readBody(request, limit = 128 * 1024) {
@@ -78,6 +83,7 @@ function tokenMatches(received, expected) {
 export async function startServer({
   port = 8765,
   dataDir = path.join(root, 'data'),
+  configDir = dataDir === path.join(root, 'data') ? root : dataDir,
   seed = true,
   schedule = true,
   fetcher,
@@ -85,10 +91,12 @@ export async function startServer({
   onClosed,
 } = {}) {
   if (port === 5189) throw new Error('端口 5189 已保留。');
-  const config = await loadAppConfig(root);
+  const config = await loadAppConfig(configDir);
   configureNetwork(config);
   let store;
   let service;
+  let ai;
+  const settings = () => ({ ...getNetworkConfig(), ai: ai.stats() });
   const requests = new Set();
   const token = randomBytes(32).toString('hex');
   const startedAt = Date.now();
@@ -164,6 +172,7 @@ export async function startServer({
           counts: store.counts(),
           stats: store.stats(),
           network: getNetworkConfig(),
+          ai: ai.stats(),
           version: manifest.version,
           monitoring: '仅此本地服务运行期间检查；不随浏览器标签关闭而停止，服务退出后停止。无系统常驻任务。',
         });
@@ -201,9 +210,12 @@ export async function startServer({
       if (req.method === 'POST' && pathname === '/api/sources/enable-defaults') {
         return send(200, store.enableRecommendedDefaults());
       }
-      if (req.method === 'GET' && pathname === '/api/settings') return send(200, getNetworkConfig());
+      if (req.method === 'GET' && pathname === '/api/settings') return send(200, settings());
       if (req.method === 'PATCH' && pathname === '/api/settings') {
-        return send(200, await saveLocalConfig(input, root));
+        const local = saveLocalConfig(input, configDir, ai.config);
+        if ('ai' in input) ai.config = local.ai;
+        configureNetwork({ ...config, ...local });
+        return send(200, settings());
       }
 
       const sm = pathname.match(/^\/api\/sources\/([a-f\d-]+)(\/check)?$/);
@@ -227,6 +239,26 @@ export async function startServer({
         return send(200, store.markAllRead(input));
       }
 
+      if (req.method === 'POST' && pathname === '/api/ai/test') {
+        const cfg = aiConfig(ai.config, input.ai ?? {});
+        return send(200, await ai.submit([],cfg,true));
+      }
+      if (req.method === 'POST' && pathname === '/api/items/analyze-batch') {
+        const ids = store.analysisTargets(input);
+        return send(200, await ai.submit(ids));
+      }
+      const aiItem = pathname.match(/^\/api\/items\/([a-f\d-]+)\/(analyze|apply-ai-priority)$/);
+      if (req.method === 'POST' && aiItem) {
+        const item = store.item(aiItem[1]);
+        if (!item) throw new PublicError('情报不存在。',404);
+        if (aiItem[2] === 'analyze') return send(200, await ai.submit([item.id]));
+        if (item.ai_status !== 'done') throw new PublicError('请先完成 AI 分析。');
+        if (input.tags === true) {
+          return send(200, store.patchItem(item.id,{ tags: [...new Set([...item.tags,...item.ai_tags])].slice(0,30) }));
+        }
+        if (item.ai_priority !== 'P0') throw new PublicError('当前没有 P0 建议。');
+        return send(200, store.patchItem(item.id,{ priority: 'P0' }));
+      }
       const im = pathname.match(/^\/api\/items\/([a-f\d-]+)$/);
       if (im && req.method === 'GET') {
         const item = store.item(im[1]);
@@ -266,7 +298,7 @@ export async function startServer({
           stats: store.stats(),
           network: getNetworkConfig(),
           scheduler: !!service.timer,
-          ai: '未接入，不产生付费 AI 调用',
+          ai: ai.stats(),
           storage: '独立本地 SQLite；不访问 AgentScope 数据',
           checksInFlight: service.inFlightCount(),
           uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
@@ -297,6 +329,8 @@ export async function startServer({
   try {
     await mkdir(dataDir, { recursive: true });
     store = new Store(path.join(dataDir, 'intelligence.sqlite'), { seed });
+    ai = new AnalysisQueue(store, config.ai);
+    store.onArrivals = ids => ai.auto(ids);
     service = new IntelligenceService(store, { fetcher });
     if (schedule) service.start();
   } catch (error) {
@@ -310,7 +344,7 @@ export async function startServer({
       let timer;
       const deadline = new Promise(resolve => { timer = setTimeout(resolve, shutdownTimeout); });
       try {
-        await Promise.race([Promise.all([service.stop(), ...requests]), deadline]);
+        await Promise.race([Promise.all([service.stop(), ai.stop(), ...requests]), deadline]);
         const disconnected = new Promise(resolve => server.close(resolve));
         await Promise.race([disconnected, deadline]);
         server.closeAllConnections();
@@ -323,7 +357,7 @@ export async function startServer({
     })();
     return closing;
   }
-  return { server, store, service, port: actualPort, close };
+  return { server, store, service, ai, port: actualPort, close };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -335,6 +369,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     port,
     onClosed: () => process.exit(0),
     dataDir: process.env.PIC_DATA_DIR ? path.resolve(process.env.PIC_DATA_DIR) : undefined,
+    configDir: process.env.PIC_CONFIG_DIR || undefined,
     seed: process.env.PIC_SEED !== '0',
     schedule: process.env.PIC_SCHEDULE !== '0',
   });
