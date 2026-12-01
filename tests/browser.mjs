@@ -263,6 +263,45 @@ try {
   await social.waitFor({ state: 'detached' });
   pass('应用内确认弹窗删除来源操作');
 
+  await route('intelligence');
+  await page.locator('#select-page').check();
+  const shown = await page.locator('.item-select').count();
+  assert.equal(await page.locator('.item-select:checked').count(), shown);
+  await page.locator('#select-page').uncheck();
+  assert.equal(await page.locator('.item-select:checked').count(), 0);
+  await page.locator('.item-select').first().check();
+  await page.getByRole('button', { name: '批量收藏', exact: true }).click();
+  await page.locator('#toast').filter({ hasText: '匹配 1 条' }).waitFor();
+  await page.locator('#batch-scope').selectOption('filtered');
+  await page.getByRole('button', { name: '批量标已读', exact: true }).click();
+  await page.locator('#toast').filter({ hasText: `匹配 ${app.store.items().total} 条` }).waitFor();
+  assert.equal(app.store.counts().unread, 0);
+  pass('本页全选、取消、指定收藏与筛选范围标已读同步');
+
+  // Change the isolated fixture to a past deadline, then verify interaction on the grey card.
+  app.store.patchItem(manual.id, { ignored: false, deadline: '2020-01-01T00:00:00.000Z', deadlineEvidence: manual.url });
+  await page.reload();
+  await page.locator('.expired .badge').filter({ hasText: '已过期' }).waitFor();
+  await page.locator('.expired .card-title').first().click();
+  await page.locator('#modal .detail-title').waitFor();
+  await page.locator('[data-action=close-modal]').click();
+  pass('已过期卡片标签与详情交互');
+
+  await route('diagnostics');
+  await page.locator('#backup-file').setInputFiles({ name: 'backup.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(app.store.exportData())) });
+  await page.getByRole('button', { name: '执行导入', exact: true }).click();
+  await page.locator('#import-result').filter({ hasText: '情报新增 0' }).waitFor();
+  await page.getByRole('button', { name: '安全停止本地服务' }).click();
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  assert.equal(app.store.db.isOpen, true);
+  await page.getByRole('button', { name: '安全停止本地服务' }).click();
+  await page.getByRole('button', { name: '确认停服', exact: true }).click();
+  await page.getByRole('heading', { name: '已接受停服请求' }).waitFor();
+  await app.close();
+  assert.equal(app.store.db.isOpen, false);
+  pass('诊断页导入统计、取消停服与确认停服反馈');
+
   assert.equal(report.errors.length, 0, 'Page/console errors: ' + report.errors.join('; '));
   assert.equal(report.badResponses.length, 0, 'Bad HTTP responses: ' + report.badResponses.join('; '));
   pass('浏览器 0 脚本错误且本地资源 0 个 404/500');

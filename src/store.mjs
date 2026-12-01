@@ -51,6 +51,33 @@ export function sourceInput(input) {
   };
 }
 
+function itemFilter({ q = '', category = '', filter = '' }) {
+  const clauses = ['1=1'];
+  const values = [];
+  if (filter === 'ignored') clauses.push('ignored=1');
+  else clauses.push('ignored=0');
+  if (category) {
+    clauses.push('category=?');
+    values.push(category);
+  }
+  if (q) {
+    clauses.push(
+      '(instr(lower(title),lower(?))>0 OR instr(lower(content),lower(?))>0 OR instr(lower(tags),lower(?))>0)',
+    );
+    values.push(q, q, q);
+  }
+  if (filter === 'unread') clauses.push('read=0');
+  if (filter === 'favorite') clauses.push('favorite=1');
+  if (filter === 'important') clauses.push("priority='P0'");
+  if (filter === 'deadline') {
+    clauses.push(
+      'deadline>? AND deadline<=? AND EXISTS (SELECT 1 FROM occurrences o JOIN sources s ON s.id=o.source_id WHERE o.item_id=items.id AND s.enabled=1)',
+    );
+    values.push(iso(), new Date(Date.now() + 72 * 3600000).toISOString());
+  }
+  return { where: clauses.join(' AND '), values };
+}
+
 export class Store {
   constructor(filename, { seed = true } = {}) {
     this.db = new DatabaseSync(filename);
@@ -509,31 +536,7 @@ export class Store {
   }
 
   items({ q = '', category = '', filter = '', limit = 100, offset = 0 } = {}) {
-    const clauses = ['1=1'];
-    const values = [];
-    if (filter === 'ignored') clauses.push('ignored=1');
-    else clauses.push('ignored=0');
-    if (category) {
-      clauses.push('category=?');
-      values.push(category);
-    }
-    if (q) {
-      clauses.push(
-        '(instr(lower(title),lower(?))>0 OR instr(lower(content),lower(?))>0 OR instr(lower(tags),lower(?))>0)',
-      );
-      values.push(q, q, q);
-    }
-    if (filter === 'unread') clauses.push('read=0');
-    if (filter === 'favorite') clauses.push('favorite=1');
-    if (filter === 'important') clauses.push("priority='P0'");
-    if (filter === 'deadline') {
-      clauses.push(
-        'deadline>? AND deadline<=? AND EXISTS (SELECT 1 FROM occurrences o JOIN sources s ON s.id=o.source_id WHERE o.item_id=items.id AND s.enabled=1)',
-      );
-      values.push(iso(), new Date(Date.now() + 72 * 3600000).toISOString());
-    }
-
-    const where = clauses.join(' AND ');
+    const { where, values } = itemFilter({ q, category, filter });
     const orderBy =
       filter === 'deadline'
         ? 'deadline ASC, priority ASC'
@@ -607,24 +610,50 @@ export class Store {
     return updated;
   }
 
-  markAllRead({ category = '' } = {}) {
-    if (category && !CATEGORIES.includes(category)) throw new PublicError('分类无效。');
-    return this.tx(() => {
-      const ids = category
-        ? this.db
-            .prepare('SELECT id FROM items WHERE ignored=0 AND read=0 AND category=?')
-            .all(category)
-            .map(r => r.id)
-        : this.db
-            .prepare('SELECT id FROM items WHERE ignored=0 AND read=0')
-            .all()
-            .map(r => r.id);
-      for (const id of ids) {
-        this.db.prepare('UPDATE items SET read=1 WHERE id=?').run(id);
-        this.db.prepare('UPDATE notifications SET read=1 WHERE item_id=?').run(id);
+  batchItems(input) {
+    const actions = new Map([['mark_read', ['read', 1]], ['favorite', ['favorite', 1]],
+      ['unfavorite', ['favorite', 0]], ['ignore', ['ignored', 1]]]);
+    if (!input || !actions.has(input.action)) throw new PublicError('批量操作无效。');
+    if (('ids' in input) === ('filter' in input)) throw new PublicError('请选择条目 ID 或筛选条件其中之一。');
+    let query;
+    let values;
+    if ('ids' in input) {
+      if (!Array.isArray(input.ids) || !input.ids.length || input.ids.length > 1000 ||
+          !input.ids.every(id => typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))) {
+        throw new PublicError('批量操作需要 1 至 1000 个有效条目 ID。');
       }
-      return { updated: ids.length };
+      values = [...new Set(input.ids)];
+      query = `SELECT id FROM items WHERE id IN (${values.map(() => '?').join(',')})`;
+    } else {
+      const f = input.filter;
+      if (!f || typeof f !== 'object' || Array.isArray(f) ||
+          Object.keys(f).some(k => !['category','filter','q'].includes(k) || typeof f[k] !== 'string') ||
+          (f.category && !CATEGORIES.includes(f.category)) || (f.q && f.q.length > 200) ||
+          (f.filter && !['unread','ignored','favorite','important','deadline'].includes(f.filter))) {
+        throw new PublicError('列表筛选条件无效。');
+      }
+      const match = itemFilter(f);
+      query = `SELECT id FROM items WHERE ${match.where}`;
+      values = match.values;
+    }
+    const [column, value] = actions.get(input.action);
+    return this.tx(() => {
+      const targets = this.db.prepare(query).all(...values);
+      const update = this.db.prepare(`UPDATE items SET ${column}=? WHERE id=? AND ${column}<>?`);
+      const sync = this.db.prepare('UPDATE notifications SET read=1 WHERE item_id=? AND read=0 AND deleted=0');
+      let updated = 0;
+      let notificationsUpdated = 0;
+      for (const { id } of targets) {
+        updated += update.run(value, id, value).changes;
+        if (input.action === 'mark_read' || input.action === 'ignore') notificationsUpdated += sync.run(id).changes;
+      }
+      return { matched: targets.length, updated, notificationsUpdated, counts: this.counts() };
     });
+  }
+
+  markAllRead({ category = '' } = {}) {
+    const { updated } = this.batchItems({ action: 'mark_read', filter: { category, filter: 'unread' } });
+    return { updated };
   }
 
   notifications() {

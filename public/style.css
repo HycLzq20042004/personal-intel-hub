@@ -499,6 +499,22 @@ p {
   transition: border-color 0.15s ease;
 }
 
+.batch-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  min-width: 0;
+  margin: 12px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.batch-bar legend { color: var(--muted); }
+.batch-bar label { display: inline-flex; align-items: center; gap: 6px; }
+.batch-bar input, .card-top .item-select { width: 18px; height: 18px; accent-color: var(--green); }
+#backup-file { max-width: 100%; }
+
 .item-card.expired { background: #f3f4f2; border-color: #d5d8d4; }
 .item-card.expired .card-title { color: #59605b; }
 

@@ -204,6 +204,7 @@ export async function startServer({
         return send(200, store.items(Object.fromEntries(url.searchParams)));
       }
       if (req.method === 'POST' && pathname === '/api/items') return send(201, store.manual(input));
+      if (req.method === 'POST' && pathname === '/api/items/batch') return send(200, store.batchItems(input));
       if (req.method === 'POST' && pathname === '/api/items/read-all') {
         return send(200, store.markAllRead(input));
       }

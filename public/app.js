@@ -157,6 +157,7 @@ function card(item, compact = false) {
     item.deadline && Date.parse(item.deadline) > Date.now() && Date.parse(item.deadline) <= Date.now() + 72 * 3600000;
   return `<article class="item-card ${expired ? 'expired' : ''} ${item.read ? '' : 'unread'}" data-item-id="${item.id}">
     <div class="card-top">
+      ${compact || state.route !== 'intelligence' ? '' : `<input type="checkbox" class="item-select" value="${item.id}" aria-label="选择 ${esc(item.title)}">`}
       <span class="badge ${item.priority === 'P0' ? 'urgent' : ''}">${item.priority === 'P0' ? 'P0 重要提醒' : 'P1 普通更新'}</span>
       <span class="small muted">${esc(item.category)}</span>
       ${item.mode === 'page' ? '<span class="badge neutral">网页正文监测</span>' : ''}
@@ -349,20 +350,43 @@ async function intelligence(gen) {
       <span id="result-count" class="result-count"></span>
     </div>
 
+    <div id="batch-tools"></div>
     <div id="items">正在读取…</div>
     <div id="pagination"></div>`;
   await loadItems(gen);
 }
 
+let displayedFilter;
+function updateSelection() {
+  const tools = $('#batch-tools fieldset');
+  if (!tools) return;
+  const boxes = [...document.querySelectorAll('#items .item-select')];
+  const count = boxes.filter(box => box.checked).length;
+  const page = $('#select-page');
+  page.checked = count > 0 && count === boxes.length;
+  page.indeterminate = count > 0 && count < boxes.length;
+  $('#selected-count').textContent = `已选 ${count} 条`;
+  for (const button of tools.querySelectorAll('button')) {
+    button.disabled = $('#batch-scope').value === 'selected' && count === 0;
+  }
+}
+
+document.addEventListener('change', event => {
+  if (event.target.id === 'select-page') {
+    for (const box of document.querySelectorAll('#items .item-select')) box.checked = event.target.checked;
+  }
+  if (event.target.matches('#select-page, .item-select, #batch-scope')) updateSelection();
+});
+
 let listRequest = 0;
 async function loadItems(gen = state.generation) {
   const request = ++listRequest;
+  const snapshot = { q: state.q, category: state.category, filter: state.filter };
+  if ($('#batch-tools fieldset')) $('#batch-tools fieldset').disabled = true;
   const result = await api(
     '/items?' +
       new URLSearchParams({
-        q: state.q,
-        category: state.category,
-        filter: state.filter,
+        ...snapshot,
         limit: 30,
         offset: state.offset,
       }),
@@ -378,6 +402,15 @@ async function loadItems(gen = state.generation) {
           ? '<button type="button" data-action="reset-filters">重置全部筛选</button>'
           : '<button type="button" class="primary" data-action="check-all">检查已启用来源</button>',
       );
+  displayedFilter = snapshot;
+  $('#batch-tools').innerHTML = result.total ? `<fieldset class="batch-bar"><legend>批量操作</legend>
+    <label><input type="checkbox" id="select-page"> 全选本页</label><span id="selected-count" role="status"></span>
+    <label>作用范围 <select id="batch-scope"><option value="selected">勾选条目</option>
+      <option value="filtered">当前筛选全部 ${result.total} 条</option></select></label>
+    <div class="actions"><button type="button" data-action="batch" data-value="mark_read">批量标已读</button>
+    <button type="button" data-action="batch" data-value="favorite">批量收藏</button>
+    <button type="button" data-action="batch" data-value="ignore">批量忽略</button></div></fieldset>` : '';
+  updateSelection();
   $('#result-count').textContent = `共 ${result.total} 条`;
   $('#pagination').innerHTML =
     result.total > 30
@@ -1144,6 +1177,18 @@ document.addEventListener('click', async e => {
     b.disabled = true;
     b.setAttribute('aria-busy', 'true');
 
+    if (action === 'batch') {
+      const scope = $('#batch-scope').value;
+      const ids = [...document.querySelectorAll('#items .item-select:checked')].map(box => box.value);
+      const body = scope === 'filtered' ? { filter: displayedFilter } : { ids };
+      const result = await api('/items/batch', 'POST', { action: value, ...body });
+      state.counts = result.counts;
+      updateCounts();
+      state.offset = 0;
+      if (state.route === 'intelligence') await loadItems();
+      toast(`匹配 ${result.matched} 条，更新 ${result.updated} 条，已读通知增加 ${result.notificationsUpdated} 条。`);
+      return;
+    }
     if (action === 'shutdown-dialog') {
       showModal(`${modalHeader('安全停止本地服务')}<div class="modal-body">停止后将暂停巡检。可双击启动入口重新打开。</div>
         <div class="modal-footer"><button type="button" autofocus data-action="close-modal">取消</button>
@@ -1348,6 +1393,7 @@ let searchTimer;
 let detectTimer;
 document.addEventListener('input', e => {
   if (e.target.id === 'search') {
+    if ($('#batch-tools fieldset')) $('#batch-tools fieldset').disabled = true;
     state.q = e.target.value;
     state.offset = 0;
     const wrap = e.target.closest('.search-wrap');
