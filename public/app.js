@@ -121,6 +121,7 @@ async function bootstrap() {
 }
 
 async function refreshCounts() {
+  if (state.stopping) return;
   state.counts = await api('/counts');
   updateCounts();
 }
@@ -511,6 +512,7 @@ async function diagnostics(gen) {
       <div class="actions">
         <button type="button" data-action="open-settings">网络与 Token 设置</button>
         <a class="button-link" href="/api/export" download>导出本地 JSON 备份</a>
+        <button type="button" data-action="shutdown-dialog">安全停止本地服务</button>
         <button type="button" data-action="refresh">刷新状态</button>
       </div>
     </div>
@@ -1142,6 +1144,20 @@ document.addEventListener('click', async e => {
     b.disabled = true;
     b.setAttribute('aria-busy', 'true');
 
+    if (action === 'shutdown-dialog') {
+      showModal(`${modalHeader('安全停止本地服务')}<div class="modal-body">停止后将暂停巡检。可双击启动入口重新打开。</div>
+        <div class="modal-footer"><button type="button" autofocus data-action="close-modal">取消</button>
+        <button type="button" class="danger" data-action="confirm-shutdown">确认停服</button></div>`);
+      return;
+    }
+    if (action === 'confirm-shutdown') {
+      await api('/shutdown', 'POST', {});
+      closeModalCleanly();
+      state.stopping = true;
+      clearInterval(countTimer);
+      document.body.innerHTML = '<main><section class="panel" role="status"><h1>已接受停服请求</h1><p>本地服务正在结束在途检查并保存数据。下次使用时请双击「打开个人情报中心」。</p></section></main>';
+      return;
+    }
     if (action === 'import-backup') {
       const output = $('#import-result');
       try {
@@ -1399,11 +1415,11 @@ window.addEventListener('hashchange', () => {
     $('#modal').close();
     state.activeDetailId = null;
   }
-  render();
+  if (!state.stopping) render();
 });
 
 window.addEventListener('focus', () => refreshCounts().catch(() => {}));
-setInterval(() => {
+const countTimer = setInterval(() => {
   if (!document.hidden) refreshCounts().catch(() => {});
 }, 30000);
 

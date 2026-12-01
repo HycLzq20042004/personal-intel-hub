@@ -146,6 +146,7 @@ export async function startServer({
 
       if (req.method === 'GET' && pathname === '/api/bootstrap') {
         send(200, {
+          application: 'personal-intelligence-center',
           token,
           categories: CATEGORIES,
           sources: store.sources(),
@@ -224,6 +225,10 @@ export async function startServer({
 
       if (req.method === 'GET' && pathname === '/api/counts') return send(200, store.counts());
 
+      if (req.method === 'POST' && pathname === '/api/shutdown') {
+        res.once('finish', () => { void close(); });
+        return send(202, { accepted: true });
+      }
       if (req.method === 'POST' && pathname === '/api/import') return send(200, restoreBackup(store, input));
 
       if (req.method === 'GET' && pathname === '/api/export') {

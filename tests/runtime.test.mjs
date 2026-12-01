@@ -5,6 +5,7 @@ import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Store } from '../src/store.mjs';
+import { stopServer } from '../scripts/stop-server.mjs';
 import { startServer } from '../server.mjs';
 import { collect } from '../src/collectors.mjs';
 import { checkRobots, clearRobotsCache } from '../src/robots.mjs';
@@ -120,4 +121,47 @@ test('shutdown drains an active check once and runs both WAL checkpoints', async
   await closed;
   assert.deepEqual(modes, ['PASSIVE', 'TRUNCATE']);
   assert.equal(app.store.db.isOpen, false);
+});
+
+test('shutdown API rejects missing/wrong token and cross-origin; local script drains and handles absent server', async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const app = await startServer({ port: 0, dataDir: await temp(cleanup), schedule: false, seed: false });
+  cleanup.defer(app.close);
+  const base = `http://127.0.0.1:${app.port}/api`;
+  const { token } = await (await fetch(base + '/bootstrap')).json();
+  for (const headers of [{}, { 'X-Local-Token': 'wrong' }, { 'X-Local-Token': token, Origin: 'https://example.org' }]) {
+    const response = await fetch(base + '/shutdown', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: '{}' });
+    assert.equal(response.status, 403);
+    assert.equal(app.store.db.isOpen, true);
+  }
+  assert.match(await stopServer(app.port), /接受停服/);
+  await app.close();
+  assert.equal(app.store.db.isOpen, false);
+  assert.match(await stopServer(app.port), /未运行/);
+});
+
+test('stop script leaves unrelated HTTP service running', async t => {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push(req.method + ' ' + req.url);
+    res.end('{}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await assert.rejects(stopServer(server.address().port), /停服标识/);
+  assert.deepEqual(requests, ['GET /api/bootstrap']);
+  await assert.rejects(stopServer(5189), /保留/);
+});
+
+test('grace deadline bounds a stuck fetch and late completion never writes to closed SQLite', async () => {
+  await using cleanup = new AsyncDisposableStack();
+  let finish;
+  const app = await startServer({ port: 0, dataDir: await temp(cleanup), schedule: false, shutdownTimeout: 20,
+    fetcher: () => new Promise(resolve => { finish = resolve; }) });
+  cleanup.defer(app.close);
+  const pending = app.service.check(app.store.sources().find(s => s.kind === 'github').id);
+  await app.close();
+  assert.equal(app.store.db.isOpen, false);
+  finish({ status: 200, text: '[]', headers: {} });
+  assert.equal((await pending).cancelled, true);
 });
