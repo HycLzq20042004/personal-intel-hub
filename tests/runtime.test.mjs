@@ -5,6 +5,7 @@ import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Store } from '../src/store.mjs';
+import { IntelligenceService } from '../src/service.mjs';
 import { stopServer } from '../scripts/stop-server.mjs';
 import { startServer } from '../server.mjs';
 import { collect } from '../src/collectors.mjs';
@@ -15,6 +16,30 @@ async function temp(cleanup) {
   cleanup.defer(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test('connection tests and manual checks share three slots and release them on completion', async t => {
+  const store = new Store(':memory:', { seed: false });
+  t.after(() => store.close());
+  const sources = ['one', 'two', 'three', 'four'].map(name => store.saveSource({
+    name, url: `https://github.com/fixture/${name}`, kind: 'github', category: 'AI 开发',
+  }));
+  const gate = Promise.withResolvers();
+  let calls = 0;
+  const service = new IntelligenceService(store, { fetcher: async () => {
+    calls++;
+    await gate.promise;
+    return { status: 200, headers: {}, text: '[]' };
+  } });
+  const pending = [service.test(sources[0]), ...sources.slice(1, 3).map(s => service.check(s.id))];
+  const fourth = service.check(sources[3].id);
+  const rejected = assert.rejects(fourth, { status: 429 });
+  gate.resolve();
+  await Promise.all([...pending, rejected]);
+  assert.equal(calls, 3);
+  assert.equal(service.inFlightCount(), 0);
+  await service.check(sources[3].id);
+  assert.equal(calls, 4);
+});
 
 test('checking recovery prefers success, then failure history, then untested and logs once', async t => {
   await using cleanup = new AsyncDisposableStack();

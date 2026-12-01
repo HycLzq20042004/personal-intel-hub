@@ -70,7 +70,7 @@ export class IntelligenceService {
 
     const pool = background ? this.bgActive : this.active;
     const limit = background ? 2 : 3;
-    if (pool.size + (background ? 0 : this.testing) >= limit) {
+    if (pool.size + (background ? 0 : this.tests.size) >= limit) {
       throw new PublicError('正在检查其他来源，请稍后再试。', 429);
     }
 
