@@ -1,4 +1,5 @@
 import http from 'node:http';
+import manifest from './package.json' with { type: 'json' };
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -153,7 +154,7 @@ export async function startServer({
           counts: store.counts(),
           stats: store.stats(),
           network: getNetworkConfig(),
-          version: '1.1.0',
+          version: manifest.version,
           monitoring: '仅此本地服务运行期间检查；不随浏览器标签关闭而停止，服务退出后停止。无系统常驻任务。',
         });
         return;

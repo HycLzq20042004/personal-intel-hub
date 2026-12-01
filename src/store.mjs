@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import manifest from '../package.json' with { type: 'json' };
 import { createHash, randomUUID } from 'node:crypto';
 import { CATEGORIES, KINDS, DEFAULT_SOURCES } from './defaults.mjs';
 import { preserveURL, normalizeURL, detectKind, githubURL, PublicError, validateURL } from './network.mjs';
@@ -197,7 +198,8 @@ export class Store {
   }
 
   migrateDefaults() {
-    if (this.db.prepare("SELECT value FROM meta WHERE key='migration_version'").get()) return;
+    const current = this.db.prepare("SELECT value FROM meta WHERE key='migration_version'").get();
+    if (current && current.value !== '0') return;
     // Original seeding inserted these rows in this order in one transaction.
     // Editing a source increments revision. Check its original slot and its entire configuration.
     if (this.db.prepare("SELECT 1 FROM meta WHERE key='seed-v1'").get()) {
@@ -210,7 +212,7 @@ export class Store {
             def.category, JSON.stringify(def.keywords), +def.enabled, legacyMinutes[index], def.interval, +def.notify);
       }
     }
-    this.db.prepare("INSERT INTO meta VALUES ('migration_version','1')").run();
+    this.db.prepare("INSERT INTO meta VALUES ('migration_version','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value").run();
   }
 
   recoverChecks(sourceId = null) {
@@ -731,7 +733,7 @@ export class Store {
     const itemIds = this.db.prepare('SELECT id FROM items ORDER BY discovered_at DESC').all();
     return {
       exportedAt: iso(),
-      version: '1.1.0',
+      version: manifest.version,
       categories: CATEGORIES,
       sources: this.sources(),
       items: itemIds.map(r => this.item(r.id, -1)),

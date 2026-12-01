@@ -142,7 +142,7 @@ export function restoreBackup(store, data) {
         result.importedNotifications++;
       }
     }
-    // Restored sources (including an intentionally empty set) replace first-run seeding.
+    // A restored database should retain its source list on the next normal startup.
     db.prepare("INSERT OR IGNORE INTO meta VALUES('seed-v1','1')").run();
     return result;
   });

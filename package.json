@@ -1,12 +1,13 @@
 {
   "name": "personal-intelligence-center",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "Standalone local personal intelligence center. No AgentScope integration.",
   "engines": { "node": ">=24.0.0" },
   "scripts": {
     "start": "node server.mjs",
+    "stop": "node scripts/stop-server.mjs",
     "open": "node scripts/launch-browser.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:browser": "node tests/browser.mjs",

@@ -561,7 +561,7 @@ async function diagnostics(gen) {
     <section class="panel">
       <h2>运行环境与边界</h2>
       <div class="kv-grid">
-        <div class="kv-item"><span>加密 DNS 兜底（Clash Fake-IP 兼容）</span><b>${data.network?.encryptedDnsFallback ? '已开启（1.1.1.1 DoH）' : '未开启（使用系统 DNS）'}</b></div>
+        <div class="kv-item"><span>加密 DNS 兜底（Clash Fake-IP 兼容）</span><b>${data.network?.encryptedDnsFallback ? '已开启（Cloudflare / 阿里 DoH）' : '未开启（使用系统 DNS）'}</b></div>
         <div class="kv-item"><span>GitHub API 鉴权</span><b>${data.network?.githubAuthConfigured ? '已配置 Token（5000 次/小时）' : '匿名访问（60 次/小时，可在 config.local.json 配置 githubToken）'}</b></div>
         <div class="kv-item"><span>本地服务运行状态</span><b>已运行 ${mins} 分 ${secs} 秒 · 进行中检查 ${data.checksInFlight} 个</b></div>
         <div class="kv-item"><span>数据概览</span><b>来源 ${data.stats?.sourcesEnabled}/${data.stats?.sourcesTotal} · 情报 ${data.stats?.itemsTotal}（未读 ${data.stats?.itemsUnread}）</b></div>

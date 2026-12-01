@@ -100,7 +100,7 @@ export async function checkRobots(url, fetcher = safeFetch) {
     });
     if (response.status >= 400 && response.status < 500) {
       text = '';
-    } else if (response.status !== 200) {
+    } else if (response.status < 200 || response.status >= 300) {
       throw new PublicError(`robots.txt 返回 HTTP ${response.status}，暂缓访问。`, 502, 'ROBOTS_UNAVAILABLE');
     } else if (/text\/html|application\/xhtml/i.test(response.headers['content-type'] || '') ||
         /^\s*(?:<!--[^]*?-->\s*)*<(?:!doctype\s+html|html|head|body)\b/i.test(response.text)) {
