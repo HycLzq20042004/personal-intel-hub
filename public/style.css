@@ -1025,6 +1025,11 @@ textarea {
   display: none;
 }
 
+.ai-preview, .ai-panel { overflow-wrap: anywhere; }
+.ai-preview { border-left: 3px solid var(--green); padding-left: 12px; }
+.ai-preview p { margin-top: 6px; }
+.ai-panel { margin: 12px 0; background: var(--soft); }
+
 /* Detail Modal */
 .detail-title {
   font-size: 22px;

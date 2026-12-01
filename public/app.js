@@ -125,6 +125,7 @@ async function bootstrap() {
     counts: data.counts,
     stats: data.stats,
     network: data.network,
+    ai: data.ai,
   });
   updateCounts();
 }
@@ -177,6 +178,8 @@ function card(item, compact = false) {
     </div>
     <h3><button type="button" class="card-title" data-action="detail" data-id="${item.id}">${esc(item.title)}</button></h3>
     <p class="summary">${esc(item.summary)}</p>
+    ${item.ai_status === 'done' ? `<div class="ai-preview"><span class="badge ${item.ai_score >= 75 ? 'urgent' : 'neutral'}">AI ${item.ai_score}/100</span>
+      <span class="badge neutral">建议 ${esc(item.ai_priority)}</span><p>${esc(item.ai_summary)}</p></div>` : ''}
     ${compact ? '' : tagList(item.tags)}
     <div class="card-footer">
       <div class="card-meta">
@@ -349,6 +352,7 @@ async function intelligence(gen) {
         ['favorite', '已收藏'],
         ['important', '重要提醒'],
         ['deadline', '即将截止'],
+        ['ai-high', 'AI 高分（≥75）'], ['ai-todo', '待 AI 分析'],
         ['ignored', '已忽略'],
       ]
         .map(
@@ -420,6 +424,7 @@ async function loadItems(gen = state.generation) {
           : '<button type="button" class="primary" data-action="check-all">检查已启用来源</button>',
       );
   displayedFilter = snapshot;
+  state.displayedTotal = result.total;
   $('#markdown-export').href = '/api/items/export-markdown?' + new URLSearchParams({ ...snapshot, sort: state.sort });
   $('#batch-tools').innerHTML = result.total ? `<fieldset class="batch-bar"><legend>批量操作</legend>
     <label><input type="checkbox" id="select-page"> 全选本页</label><span id="selected-count" role="status"></span>
@@ -427,7 +432,8 @@ async function loadItems(gen = state.generation) {
       <option value="filtered">当前筛选全部 ${result.total} 条</option></select></label>
     <div class="actions"><button type="button" data-action="batch" data-value="mark_read">批量标已读</button>
     <button type="button" data-action="batch" data-value="favorite">批量收藏</button>
-    <button type="button" data-action="batch" data-value="ignore">批量忽略</button></div></fieldset>` : '';
+    <button type="button" data-action="ai-batch">批量 AI 分析</button>
+      <button type="button" data-action="batch" data-value="ignore">批量忽略</button></div></fieldset>` : '';
   updateSelection();
   $('#result-count').textContent = `共 ${result.total} 条`;
   $('#pagination').innerHTML =
@@ -479,6 +485,9 @@ async function sources(gen) {
       </div>
     </div>
 
+    <section class="panel"><h2>AI 智能分析与关注偏好</h2>
+      <p>启用后，所选情报的标题、正文和关注偏好会发送到你配置的服务。</p>
+      <button data-action="ai-settings">配置 AI 分析</button></section>
     <div class="stats-strip">
       <span class="stat-pill">共 <b>${rows.length}</b> 个来源</span>
       <span class="stat-pill">已启用 <b>${enabledCount}</b></span>
@@ -585,7 +594,7 @@ async function diagnostics(gen) {
         <div class="kv-item"><span>本地服务运行状态</span><b>已运行 ${mins} 分 ${secs} 秒 · 进行中检查 ${data.checksInFlight} 个</b></div>
         <div class="kv-item"><span>数据概览</span><b>来源 ${data.stats?.sourcesEnabled}/${data.stats?.sourcesTotal} · 情报 ${data.stats?.itemsTotal}（未读 ${data.stats?.itemsUnread}）</b></div>
       </div>
-      <p class="muted small">${data.scheduler ? '周期检查已开启（每 30 秒扫描到期来源）。' : '当前未开启周期检查。'}${esc(data.storage)}。${esc(data.ai)}。不安装系统常驻服务。</p>
+      <p class="muted small">${data.scheduler ? '周期检查已开启（每 30 秒扫描到期来源）。' : '当前未开启周期检查。'}${esc(data.storage)}。AI ${data.ai.enabled ? '已启用' : '已关闭'} · 模型 ${esc(data.ai.model || '未设置')} · 今日 ${data.ai.used}/${data.ai.dailyLimit} · 已分析 ${data.ai.counts.done || 0} · 失败 ${data.ai.counts.failed || 0}。不安装系统常驻服务。</p>
     </section>
 
     <section class="panel">
@@ -661,6 +670,45 @@ function modalHeader(title) {
 
 function categoryOptions(selected) {
   return state.categories.map(c => `<option value="${esc(c)}" ${c === selected ? 'selected' : ''}>${esc(c)}</option>`).join('');
+}
+
+async function aiSettingsModal() {
+  const { ai } = await api('/settings');
+  showModal(`${modalHeader('AI 智能分析与关注偏好')}<form id="ai-form" class="dialog-form"><div class="modal-body form-grid">
+    <label><input name="enabled" type="checkbox" ${ai.enabled ? 'checked' : ''}> 启用 AI</label>
+    <label><input name="autoAnalyze" type="checkbox" ${ai.autoAnalyze ? 'checked' : ''}> 自动分析新入库条目</label>
+    <label class="full">Base URL<input name="baseUrl" type="url" value="${esc(ai.baseUrl)}" placeholder="https://…/v1"></label>
+    <label>模型名<input name="model" maxlength="200" value="${esc(ai.model)}"></label>
+    <label>API Key<input name="apiKey" type="password" autocomplete="new-password" placeholder="${ai.keyConfigured ? '已保存，留空保持' : '未配置'}"></label>
+    <label><input name="clearKey" type="checkbox"> 清除已存 Key</label>
+    <label>每日上限<input name="dailyLimit" type="number" min="0" max="10000" value="${ai.dailyLimit}"></label>
+    <label>超时（毫秒）<input name="timeoutMs" type="number" min="100" max="120000" value="${ai.timeoutMs}"></label>
+    <label class="full">关注偏好<textarea name="profilePrompt" maxlength="4000" placeholder="${ai.profileConfigured ? '已保存，留空保持' : '可选，填写希望优先关注的内容'}"></textarea></label>
+    <label><input name="clearProfile" type="checkbox"> 清除已存偏好</label>
+    <p class="help full">今日已用 ${ai.used}/${ai.dailyLimit}。连接测试计入配额。更换服务地址后需重填 Key。</p>
+    <p id="ai-feedback" role="status"></p><p id="form-error" role="alert"></p></div>
+    <div class="modal-footer"><button type="button" data-action="test-ai">测试 AI 连接</button><button type="submit" class="primary">保存 AI 设置</button></div></form>`);
+}
+
+function aiDraft() {
+  const fields = $('#ai-form').elements;
+  const draft = { enabled: fields.enabled.checked, autoAnalyze: fields.autoAnalyze.checked,
+    baseUrl: fields.baseUrl.value, model: fields.model.value, apiKey: fields.apiKey.value, clearKey: fields.clearKey.checked,
+    timeoutMs: fields.timeoutMs.valueAsNumber, dailyLimit: fields.dailyLimit.valueAsNumber, clearProfile: fields.clearProfile.checked };
+  if (fields.profilePrompt.value.trim()) draft.profilePrompt = fields.profilePrompt.value;
+  return draft;
+}
+
+function analysisPanel(item) {
+  const complete = item.ai_status === 'done';
+  const status = { none: '尚未分析', pending: '正在分析', failed: item.ai_error || '分析失败' };
+  return `<section class="panel ai-panel"><h3>AI 精炼分析</h3>
+    ${complete ? `<b>相关度 ${item.ai_score}/100 · 建议 ${esc(item.ai_priority)}</b><p>${esc(item.ai_summary)}</p>
+      <p>推荐理由　${esc(item.ai_reason)}</p><p>建议标签　${item.ai_tags.map(esc).join('、') || '无'}</p>
+      <p class="small muted">${esc(item.ai_model)} · ${formatDate(item.ai_updated_at)}</p>` : `<p>${esc(status[item.ai_status])}</p>`}
+    <div class="actions"><button data-action="ai-single" data-id="${item.id}">${complete || item.ai_status === 'failed' ? '重新分析' : '分析此条情报'}</button>
+      ${complete && item.ai_priority === 'P0' && item.priority !== 'P0' ? `<button data-action="ai-adopt" data-id="${item.id}">采纳 P0</button>` : ''}
+      ${complete && item.ai_tags.length ? `<button data-action="ai-tags" data-id="${item.id}">采纳建议标签</button>` : ''}</div></section>`;
 }
 
 function sourceModal(id) {
@@ -998,6 +1046,7 @@ async function detail(id) {
              <p class="muted small">建议行动：先核对资格及截止时间，再决定是否申请或报名。</p>`
           : ''
       }
+      ${analysisPanel(item)}<h3>原始采集正文</h3>
       <div class="detail-content">${esc(item.content)}</div>
       <h3>来源与原文</h3>
       <div class="detail-sources">${item.sources.map(s => extLink(s.url, s.name)).join('')}</div>
@@ -1217,6 +1266,34 @@ document.addEventListener('click', async e => {
     b.disabled = true;
     b.setAttribute('aria-busy', 'true');
 
+    if (action === 'ai-settings') { await aiSettingsModal(); return; }
+    if (action === 'test-ai') {
+      const result = await api('/ai/test', 'POST', { ai: aiDraft() });
+      $('#ai-feedback').textContent = result.message || 'AI 连接成功';
+      return;
+    }
+    if (['ai-single','ai-adopt','ai-tags'].includes(action)) {
+      const result = action === 'ai-single' ? await api('/items/' + id + '/analyze','POST',{}) :
+        await api('/items/' + id + '/apply-ai-priority','POST',{ tags: action === 'ai-tags' });
+      if ($('#modal').open && state.activeDetailId === id) await detail(id);
+      await refreshPage();
+      if (result.message) toast(result.message);
+      return;
+    }
+    if (action === 'ai-batch') {
+      const ids = [...document.querySelectorAll('.item-select:checked')].map(el => el.value);
+      const filtered = $('#batch-scope').value === 'filtered';
+      const body = filtered ? { filter: { ...displayedFilter, sort: state.sort } } : { ids };
+      const count = filtered ? Math.min(20,state.displayedTotal) : ids.length;
+      if (count > 20) return toast('每批最多 20 条，请减少勾选条目。');
+      const { ai } = await api('/settings');
+      if (!ai.enabled || !ai.keyConfigured || !ai.baseUrl || !ai.model) return toast('请先配置并启用 AI。');
+      if (!window.confirm(`分析 ${count} 条情报？今日剩余 ${ai.remaining} 条配额。`)) return;
+      const result = await api('/items/analyze-batch','POST',body);
+      await refreshPage();
+      toast(result.message || `AI 分析完成 ${result.analyzed} 条，失败 ${result.failed} 条。`);
+      return;
+    }
     if (action === 'batch') {
       const scope = $('#batch-scope').value;
       const ids = [...document.querySelectorAll('#items .item-select:checked')].map(box => box.value);
@@ -1372,7 +1449,7 @@ document.addEventListener('click', async e => {
 });
 
 document.addEventListener('submit', async e => {
-  if (!['source-form', 'manual-form', 'item-form', 'settings-form'].includes(e.target.id)) return;
+  if (!['source-form', 'manual-form', 'item-form', 'settings-form', 'ai-form'].includes(e.target.id)) return;
   e.preventDefault();
   const form = e.target;
   const button = form.querySelector('[type=submit]');
@@ -1388,6 +1465,11 @@ document.addEventListener('submit', async e => {
       closeModalCleanly();
       toast('来源已保存；是否可自动监测请以连接测试和检查结果为准。');
       await refreshPage();
+    } else if (form.id === 'ai-form') {
+      await api('/settings','PATCH',{ ai: aiDraft() });
+      closeModalCleanly();
+      await refreshPage();
+      toast('AI 设置已保存');
     } else if (form.id === 'settings-form') {
       const payload = { encryptedDnsFallback: form.elements.encryptedDnsFallback.checked };
       const tok = String(form.elements.githubToken?.value || '').trim();

@@ -9,7 +9,7 @@
 
 ## 中文版
 
-一款纯本地运行的降噪个人情报雷达，基于 **Node.js 24 ESM + 内置 `node:sqlite` + Cheerio + fast-xml-parser** 构建，不依赖云端、不连接 AgentScope、不产生付费 AI 调用，也不会安装系统常驻服务。
+一款纯本地运行的降噪个人情报雷达，基于 **Node.js 24 ESM + 内置 `node:sqlite` + Cheerio + fast-xml-parser** 构建，默认关闭 AI 分析，不连接 AgentScope，也不会安装系统常驻服务。
 
 ### 快速启动
 
@@ -32,6 +32,15 @@
 - **浏览器交互体验**：
   - 首页概览、情报列表（关键词搜索 `/` 快捷键、标签点击筛选、分类与状态筛选、一键全部已读）、详情页原地标注（支持手动升级 `P0` 与补录截止日期）、通知抽屉、运行诊断与一键导出本地 JSON 备份。
   - 支持「一键检查已启用来源」及手动「立即重试」打破偶发网络退避，且后台周期检查与前台手动操作并发隔离。
+
+### v1.3.0 情报分析与推荐配置
+
+- 首次升级自动将旧库迁移到版本 2。在「情报源与设置 → 检查推荐配置差异」核对并勾选来源，选择同步周期、通知或两者。HKPC Careers 推荐 180 分钟。保存后可再打开差异弹窗核对。
+- 在「配置 AI 分析」填写兼容 Chat Completions 和严格 JSON Schema 的 Base URL（通常以 /v1 结尾）、模型与 Key。公网服务使用 HTTPS，本机服务可显式指定 127.0.0.1、localhost 或 [::1] 与端口。启用后可测试连接再保存。测试也占用一次配额。
+- 个人关注偏好可选。Key 与偏好保存在 Git 忽略的 config.local.json 中，设置页可替换或清除。分析会把条目标题、正文节选及偏好发给该服务。实际计费由服务商决定。本机无鉴权服务可填该服务接受的占位 Key。未配置时不发请求。
+- 默认手动触发，同时最多两项，本地自然日默认 50 次。可开启新条目自动分析。失败请求计入当日配额。诊断页可查看用量、成功与失败数。
+- 列表支持多词 AND、按发现时间／截止／AI 分数排序、AI 高分与待分析筛选。勾选或按筛选批量分析，每批最多 20 条。详情中可单独采纳 P0 或标签。原始采集内容与核实截止日期单独展示。
+- 列表可导出当前筛选的全部 Markdown 简报。诊断页支持恢复 1.2.0 旧备份与 1.3.0 AI 分析字段。页面底部可切换主题。
 
 ### v1.2.0 本地操作
 
@@ -111,7 +120,7 @@ PIC_BROWSER_FIXTURE=1 npm run test:browser  # 运行隔离模拟网络下的浏�
 
 ## English Version
 
-**Personal Intelligence Center** (`personal-intel-hub`) is a standalone, local-first personal signal radar built with **Node.js 24 ESM + built-in `node:sqlite` + Cheerio + fast-xml-parser**. It runs completely offline/locally with zero cloud dependencies, zero AgentScope coupling, zero paid AI API calls, and no background OS service installation.
+**Personal Intelligence Center** (`personal-intel-hub`) is a standalone, local-first personal signal radar built with **Node.js 24 ESM + built-in `node:sqlite` + Cheerio + fast-xml-parser**. Collection and storage run locally. Optional AI analysis sends selected content and reading preferences to the configured provider. AI is disabled by default. There is no AgentScope dependency or background OS service.
 
 ### Quick Start
 
