@@ -2,7 +2,16 @@ const $ = s => document.querySelector(s);
 const esc = v =>
   String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+function setTheme(value) {
+  if (['light', 'dark'].includes(value)) document.documentElement.dataset.theme = value;
+  else delete document.documentElement.dataset.theme;
+  $('#theme').value = document.documentElement.dataset.theme || 'system';
+}
+setTheme(localStorage.getItem('theme'));
+$('#theme').addEventListener('change', e => { setTheme(e.target.value); localStorage.setItem('theme', e.target.value); });
+
 const state = {
+  sort: 'latest',
   token: '',
   categories: [],
   sources: [],
@@ -347,6 +356,9 @@ async function intelligence(gen) {
             `<button type="button" data-action="filter" data-filter="${id}" class="${state.filter === id ? 'active' : ''}" aria-pressed="${state.filter === id}">${label}</button>`,
         )
         .join('')}
+      <label>排序 <select id="item-sort">${[['latest','最新入库'],['deadline','截止时间'],['score','AI 相关度']].map(([key,label]) =>
+        `<option value="${key}" ${state.sort === key ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+      <a id="markdown-export" class="button-link" download>导出 Markdown 简报</a>
       <span id="result-count" class="result-count"></span>
     </div>
 
@@ -372,6 +384,11 @@ function updateSelection() {
 }
 
 document.addEventListener('change', event => {
+  if (event.target.id === 'item-sort') {
+    state.sort = event.target.value;
+    state.offset = 0;
+    loadItems().catch(error => toast(error.message));
+  }
   if (event.target.id === 'select-page') {
     for (const box of document.querySelectorAll('#items .item-select')) box.checked = event.target.checked;
   }
@@ -386,7 +403,7 @@ async function loadItems(gen = state.generation) {
   const result = await api(
     '/items?' +
       new URLSearchParams({
-        ...snapshot,
+        ...snapshot, sort: state.sort,
         limit: 30,
         offset: state.offset,
       }),
@@ -403,6 +420,7 @@ async function loadItems(gen = state.generation) {
           : '<button type="button" class="primary" data-action="check-all">检查已启用来源</button>',
       );
   displayedFilter = snapshot;
+  $('#markdown-export').href = '/api/items/export-markdown?' + new URLSearchParams({ ...snapshot, sort: state.sort });
   $('#batch-tools').innerHTML = result.total ? `<fieldset class="batch-bar"><legend>批量操作</legend>
     <label><input type="checkbox" id="select-page"> 全选本页</label><span id="selected-count" role="status"></span>
     <label>作用范围 <select id="batch-scope"><option value="selected">勾选条目</option>
@@ -454,6 +472,7 @@ async function sources(gen) {
         <p class="muted">管理你关注的渠道，而不是管理一堆抓取参数。</p>
       </div>
       <div class="actions">
+        <button type="button" data-action="recommended">检查推荐配置差异</button>
         <button type="button" data-action="open-settings">网络与 Token 设置</button>
         <button type="button" data-action="check-all">一键检查已启用</button>
         <button type="button" class="primary" data-action="add-source">＋ 添加信息源</button>
@@ -1105,6 +1124,27 @@ document.addEventListener('click', async e => {
     }
     if (action === 'quick-manual') {
       await manualModal(id);
+      return;
+    }
+    if (action === 'recommended') {
+      const rows = await api('/sources/recommended-diff');
+      showModal(`${modalHeader('推荐配置差异')}<div class="modal-body">
+        <p>勾选要调整的来源与字段。设置按「当前 → 推荐」显示。</p>
+        ${rows.map(s => `<label class="checkbox"><input type="checkbox" name="align-source" value="${s.id}" ${s.different ? '' : 'disabled'}>
+          ${esc(s.name)} · ${s.interval} → ${s.recommended.interval} 分钟 · 通知 ${s.notify ? '开' : '关'} → ${s.recommended.notify ? '开' : '关'}</label>`).join('') || '没有匹配的默认来源'}
+        <hr><label><input type="checkbox" id="align-interval" checked> 同步周期</label>
+        <label><input type="checkbox" id="align-notify" checked> 同步通知</label></div>
+        <div class="modal-footer"><button data-action="align">应用所选推荐配置</button></div>`);
+      return;
+    }
+    if (action === 'align') {
+      const sourceIds = [...document.querySelectorAll('[name=align-source]:checked')].map(el => el.value);
+      const { updated } = await api('/sources/apply-recommended', 'POST', {
+        sourceIds, interval: $('#align-interval').checked, notify: $('#align-notify').checked,
+      });
+      closeModalCleanly();
+      await refreshPage();
+      toast(`已对齐 ${updated} 个来源`);
       return;
     }
     if (action === 'open-settings') {

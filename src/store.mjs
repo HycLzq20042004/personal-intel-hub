@@ -61,11 +61,12 @@ function itemFilter({ q = '', category = '', filter = '' }) {
     clauses.push('category=?');
     values.push(category);
   }
-  if (q) {
+  if (typeof q !== 'string' || q.length > 200) throw new PublicError('搜索词最多 200 字。');
+  for (const term of new Set(q.trim().split(/\s+/).filter(Boolean))) {
     clauses.push(
       '(instr(lower(title),lower(?))>0 OR instr(lower(content),lower(?))>0 OR instr(lower(tags),lower(?))>0)',
     );
-    values.push(q, q, q);
+    values.push(term, term, term);
   }
   if (filter === 'unread') clauses.push('read=0');
   if (filter === 'favorite') clauses.push('favorite=1');
@@ -537,17 +538,27 @@ export class Store {
     };
   }
 
-  items({ q = '', category = '', filter = '', limit = 100, offset = 0 } = {}) {
+  matchingItems({ q = '', category = '', filter = '', sort, limit = -1, offset = 0 } = {}) {
     const { where, values } = itemFilter({ q, category, filter });
-    const orderBy =
-      filter === 'deadline'
-        ? 'deadline ASC, priority ASC'
-        : 'priority, COALESCE(published_at,discovered_at) DESC, discovered_at DESC';
+    const latest = 'discovered_at DESC, id';
+    const orders = {
+      latest, score: latest,
+      deadline: 'CASE WHEN deadline IS NULL THEN 2 WHEN deadline < ? THEN 1 ELSE 0 END, deadline ASC, ' + latest,
+    };
+    const key = sort || (filter === 'deadline' ? 'deadline' : 'latest');
+    if (!Object.hasOwn(orders, key)) throw new PublicError('排序方式无效。');
+    const orderBy = orders[key];
     const total = this.db.prepare(`SELECT count(*) AS n FROM items WHERE ${where}`).get(...values).n;
     const rows = this.db
       .prepare(`SELECT id FROM items WHERE ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
-      .all(...values, Math.min(100, Math.max(1, Number(limit) || 100)), Math.max(0, Number(offset) || 0));
+      .all(...values, ...(key === 'deadline' ? [iso()] : []), limit, offset);
+    return { total, rows };
+  }
 
+  items(options = {}) {
+    const { total, rows } = this.matchingItems({ ...options,
+      limit: Math.min(100, Math.max(1, Number(options.limit) || 100)), offset: Math.max(0, Number(options.offset) || 0),
+    });
     return {
       total,
       items: rows.map(r => {
@@ -700,6 +711,36 @@ export class Store {
         .prepare('SELECT count(*) AS n FROM notifications WHERE read=0 AND deleted=0')
         .get().n,
     };
+  }
+
+  recommendedDiff() {
+    const defaults = new Map(DEFAULT_SOURCES.map(s => [normalizeURL(s.url), s]));
+    return this.sources().flatMap(s => {
+      const recommended = defaults.get(normalizeURL(s.url));
+      if (!recommended || s.kind !== recommended.kind) return [];
+      const { interval, notify } = recommended;
+      return [{ id: s.id, name: s.name, interval: s.interval, notify: s.notify, recommended: { interval, notify },
+        different: s.interval !== interval || s.notify !== notify }];
+    });
+  }
+
+  applyRecommended({ sourceIds, interval = false, notify = false }) {
+    if (!Array.isArray(sourceIds) || !sourceIds.length || typeof interval !== 'boolean' ||
+        typeof notify !== 'boolean' || !(interval || notify)) throw new PublicError('请选择来源与要同步的设置。');
+    return this.tx(() => {
+      const rows = new Map(this.recommendedDiff().map(s => [s.id, s]));
+      let updated = 0;
+      for (const id of new Set(sourceIds)) {
+        const row = rows.get(id);
+        if (!row) throw new PublicError('所选来源没有对应的推荐配置。');
+        const minutes = interval ? row.recommended.interval : row.interval;
+        const alert = notify ? row.recommended.notify : row.notify;
+        if (minutes === row.interval && alert === row.notify) continue;
+        this.db.prepare('UPDATE sources SET interval=?,notify=?,revision=revision+1 WHERE id=?').run(minutes, +alert, id);
+        updated++;
+      }
+      return { updated };
+    });
   }
 
   enableRecommendedDefaults() {

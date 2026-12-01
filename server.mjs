@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { markdownBrief } from './src/brief.mjs';
 import manifest from './package.json' with { type: 'json' };
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -185,6 +186,13 @@ export async function startServer({
       const input = req.method === 'POST' || req.method === 'PATCH' ? await readBody(req, pathname === '/api/import' ? 32 * 1024 * 1024 : undefined) : {};
 
       if (closing) throw new PublicError('服务正在关闭。', 503);
+      if (req.method === 'GET' && pathname === '/api/sources/recommended-diff') return send(200, store.recommendedDiff());
+      if (req.method === 'POST' && pathname === '/api/sources/apply-recommended') return send(200, store.applyRecommended(input));
+      if (req.method === 'GET' && pathname === '/api/items/export-markdown') {
+        const brief = markdownBrief(store, Object.fromEntries(url.searchParams));
+        res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Disposition': 'attachment; filename="intelligence-brief.md"' });
+        return res.end(brief);
+      }
       if (req.method === 'GET' && pathname === '/api/sources') return send(200, store.sources());
       if (req.method === 'POST' && pathname === '/api/sources') return send(201, store.saveSource(input));
       if (req.method === 'POST' && pathname === '/api/sources/test') return send(200, await service.test(input));
