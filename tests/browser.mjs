@@ -52,11 +52,19 @@ const report = {
   checks: [],
   errors: [],
   badResponses: [],
+  cspViolations: [],
 };
 
+await page.exposeFunction('reportCspViolation', directive => report.cspViolations.push(directive));
+await page.addInitScript(() => {
+  document.addEventListener('securitypolicyviolation', event => {
+    void window.reportCspViolation(event.effectiveDirective);
+  });
+});
 page.on('pageerror', error => report.errors.push(error.message));
 page.on('console', msg => {
   if (msg.type() === 'error') report.errors.push('console.error: ' + msg.text());
+  if (msg.type() === 'warning' && /Content.Security.Policy|\bCSP\b/i.test(msg.text())) report.cspViolations.push(msg.text());
 });
 page.on('response', res => {
   if (res.url().startsWith(`http://127.0.0.1:${app.port}`) && res.status() >= 400) {
@@ -304,6 +312,8 @@ try {
 
   assert.equal(report.errors.length, 0, 'Page/console errors: ' + report.errors.join('; '));
   assert.equal(report.badResponses.length, 0, 'Bad HTTP responses: ' + report.badResponses.join('; '));
+  assert.deepEqual(report.cspViolations, []);
+  pass('浏览器 CSP 违规事件与策略告警为零');
   pass('浏览器 0 脚本错误且本地资源 0 个 404/500');
   report.status = 'PASS';
 } catch (error) {
