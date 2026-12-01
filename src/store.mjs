@@ -69,6 +69,8 @@ function itemFilter({ q = '', category = '', filter = '' }) {
     values.push(term, term, term);
   }
   if (filter === 'unread') clauses.push('read=0');
+  if (filter === 'ai-high') clauses.push("ai_status='done' AND ai_score>=75");
+  if (filter === 'ai-todo') clauses.push("ai_status IN ('none','failed')");
   if (filter === 'favorite') clauses.push('favorite=1');
   if (filter === 'important') clauses.push("priority='P0'");
   if (filter === 'deadline') {
@@ -188,6 +190,7 @@ export class Store {
     this.checkpoint('PASSIVE');
     this.tx(() => {
       this.migrateDefaults();
+      this.migrateAnalysis();
       this.recoverChecks();
     });
     if (seed && !this.db.prepare("SELECT 1 FROM meta WHERE key='seed-v1'").get()) {
@@ -214,6 +217,26 @@ export class Store {
       }
     }
     this.db.prepare("INSERT INTO meta VALUES ('migration_version','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value").run();
+  }
+
+  migrateAnalysis() {
+    const version = this.db.prepare("SELECT value FROM meta WHERE key='migration_version'").get().value;
+    if (version === '1') {
+      const columns = this.db.prepare('PRAGMA table_info(items)').all();
+      if (!columns.some(c => c.name === 'ai_status')) this.db.exec(`
+        ALTER TABLE items ADD COLUMN ai_status TEXT NOT NULL DEFAULT 'none' CHECK(ai_status IN ('none','pending','done','failed'));
+        ALTER TABLE items ADD COLUMN ai_summary TEXT;
+        ALTER TABLE items ADD COLUMN ai_score INTEGER CHECK(ai_score BETWEEN 0 AND 100);
+        ALTER TABLE items ADD COLUMN ai_priority TEXT CHECK(ai_priority IN ('P0','P1','P2'));
+        ALTER TABLE items ADD COLUMN ai_reason TEXT;
+        ALTER TABLE items ADD COLUMN ai_tags TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE items ADD COLUMN ai_model TEXT;
+        ALTER TABLE items ADD COLUMN ai_updated_at TEXT;
+        ALTER TABLE items ADD COLUMN ai_error TEXT;
+      `);
+      this.db.prepare("UPDATE meta SET value='2' WHERE key='migration_version'").run();
+    }
+    this.db.prepare("UPDATE items SET ai_status='failed',ai_error='上次分析中断，可重新分析。' WHERE ai_status='pending'").run();
   }
 
   recoverChecks(sourceId = null) {
@@ -343,7 +366,8 @@ export class Store {
   }
 
   ingest(source, entries) {
-    return this.tx(() => {
+    const arrivals = [];
+    const result = this.tx(() => {
       let added = 0;
       let updated = 0;
       for (const input of entries) {
@@ -409,6 +433,7 @@ export class Store {
               input.mode,
             );
           added++;
+          arrivals.push(id);
         } else if (existing.content_hash !== digest && existing.canonical === canonical) {
           // Ignore minor cosmetic page changes; do not turn page noise into urgent events.
           const oldWords = new Set(existing.content.toLowerCase().split(/\s+/));
@@ -438,6 +463,8 @@ export class Store {
               )
               .run(title, content, summary, digest, JSON.stringify(mergedTags), now, id);
           }
+          this.db.prepare(`UPDATE items SET ai_status='none', ai_summary=NULL, ai_score=NULL, ai_priority=NULL,
+            ai_reason=NULL, ai_tags='[]', ai_model=NULL, ai_updated_at=NULL, ai_error=NULL WHERE id=?`).run(id);
           updated++;
         } else if (existing && matchedTags.length) {
           // Cross-source reprint: merge newly matched keywords without duplicating the card.
@@ -464,6 +491,8 @@ export class Store {
       }
       return { added, updated };
     });
+    if (arrivals.length) this.onArrivals?.(arrivals);
+    return result;
   }
 
   manual(input) {
@@ -528,6 +557,7 @@ export class Store {
     return {
       ...row,
       tags: JSON.parse(row.tags),
+      ai_tags: JSON.parse(row.ai_tags),
       read: !!row.read,
       favorite: !!row.favorite,
       ignored: !!row.ignored,
@@ -542,7 +572,7 @@ export class Store {
     const { where, values } = itemFilter({ q, category, filter });
     const latest = 'discovered_at DESC, id';
     const orders = {
-      latest, score: latest,
+      latest, score: "CASE WHEN ai_status='done' THEN ai_score END DESC NULLS LAST, " + latest,
       deadline: 'CASE WHEN deadline IS NULL THEN 2 WHEN deadline < ? THEN 1 ELSE 0 END, deadline ASC, ' + latest,
     };
     const key = sort || (filter === 'deadline' ? 'deadline' : 'latest');
@@ -623,6 +653,26 @@ export class Store {
     return updated;
   }
 
+  analysisTargets(input) {
+    if (!input || typeof input !== 'object' || ('ids' in input) === ('filter' in input)) {
+      throw new PublicError('请选择条目或筛选条件。');
+    }
+    if ('ids' in input) {
+      if (!Array.isArray(input.ids) || !input.ids.length || input.ids.length > 20 ||
+          !input.ids.every(id => typeof id === 'string' && this.db.prepare('SELECT 1 FROM items WHERE id=?').get(id))) {
+        throw new PublicError('每批需选择 1 至 20 个有效条目。');
+      }
+      return [...new Set(input.ids)];
+    }
+    const f = input.filter;
+    if (!f || typeof f !== 'object' || Array.isArray(f) || Object.keys(f).some(k =>
+      !['q','category','filter','sort'].includes(k) || typeof f[k] !== 'string') ||
+      (f.category && !CATEGORIES.includes(f.category)) || (f.filter && !['unread','ignored','favorite','important','deadline','ai-high','ai-todo'].includes(f.filter))) {
+      throw new PublicError('筛选条件无效。');
+    }
+    return this.matchingItems({ ...f, limit: 20 }).rows.map(r => r.id);
+  }
+
   batchItems(input) {
     const actions = new Map([['mark_read', ['read', 1]], ['favorite', ['favorite', 1]],
       ['unfavorite', ['favorite', 0]], ['ignore', ['ignored', 1]]]);
@@ -642,7 +692,7 @@ export class Store {
       if (!f || typeof f !== 'object' || Array.isArray(f) ||
           Object.keys(f).some(k => !['category','filter','q'].includes(k) || typeof f[k] !== 'string') ||
           (f.category && !CATEGORIES.includes(f.category)) || (f.q && f.q.length > 200) ||
-          (f.filter && !['unread','ignored','favorite','important','deadline'].includes(f.filter))) {
+          (f.filter && !['unread','ignored','favorite','important','deadline','ai-high','ai-todo'].includes(f.filter))) {
         throw new PublicError('列表筛选条件无效。');
       }
       const match = itemFilter(f);

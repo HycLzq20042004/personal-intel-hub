@@ -25,6 +25,10 @@ const sourceFields = {
 const itemFields = {
   id: uuid, title: string(500), url, canonical: string(2080), content: string(30000), summary: string(240, true),
   content_hash: v => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v), category, tags, priority,
+  ai_status: oneOf(['none','pending','done','failed']), ai_summary: nullable(string(1600)),
+  ai_score: nullable(v => integer(0)(v) && v <= 100), ai_priority: nullable(oneOf(['P0','P1','P2'])),
+  ai_reason: nullable(string(600)), ai_tags: tags, ai_model: nullable(string(200)), ai_updated_at: nullable(date),
+  ai_error: nullable(string(500)),
   reason: string(8192, true), published_at: nullable(date), discovered_at: date, updated_at: date,
   read: flag, favorite: flag, ignored: flag, deadline: nullable(date), deadline_evidence: nullable(url),
   mode: oneOf(['release','feed','structured','page','manual']), version: integer(1),
@@ -60,7 +64,7 @@ function insertRows(db, table, fields) {
 // All identifiers used in SQL above come from the fixed schema. Local rows win on a duplicate.
 export function restoreBackup(store, data) {
   validate(data, {
-    exportedAt: date, version: oneOf(['1.0.0','1.1.0','1.1.1','1.2.0']),
+    exportedAt: date, version: oneOf(['1.0.0','1.1.0','1.1.1','1.2.0','1.3.0']),
     categories: v => Array.isArray(v) && CATEGORIES.every(c => v.includes(c)) && v.length === CATEGORIES.length,
     sources: Array.isArray, items: Array.isArray, notifications: Array.isArray,
   }, 'JSON');
@@ -100,7 +104,11 @@ export function restoreBackup(store, data) {
       }
       sourceIds.set(s.id, existing || s.id);
     }
-    for (const [i, item] of data.items.entries()) {
+    for (const [i, raw] of data.items.entries()) {
+      const item = data.version === '1.3.0' ? raw : {
+        ai_status: 'none', ai_summary: null, ai_score: null, ai_priority: null, ai_reason: null,
+        ai_tags: [], ai_model: null, ai_updated_at: null, ai_error: null, ...raw,
+      };
       const label = `items[${i}]`;
       validate(item, { ...itemFields, sources: Array.isArray, changes: Array.isArray }, label);
       if (contentDigest(item.title, item.content) !== item.content_hash) invalid(label + '.content_hash');

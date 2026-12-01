@@ -71,7 +71,7 @@ test('unversioned seed migrates only original settings and restart preserves use
   store.saveSource({ ...renamed, name: '我的活动' }, renamed.id);
   store.close();
   store = new Store(file);
-  assert.equal(store.db.prepare("SELECT value FROM meta WHERE key='migration_version'").get().value, '1');
+  assert.equal(store.db.prepare("SELECT value FROM meta WHERE key='migration_version'").get().value, '2');
   const legacy = store.sources().find(s => s.name === 'HKPC Careers');
   assert.equal(legacy.interval, 180);
   assert.equal(legacy.notify, true);
