@@ -112,8 +112,7 @@ personal-intel-hub/
 ```bash
 npm test                                    # 运行全部单元与 API 集成测试
 npm run test:live                           # 运行真实联网采集验收（输出 evidence/live.json）
-npm run test:browser                        # 运行真实网络下的 Playwright/Edge E2E 验收
-PIC_BROWSER_FIXTURE=1 npm run test:browser  # 运行隔离模拟网络下的浏览器 E2E 验收
+npm run test:browser  # 默认使用本地 Fixture 与 Mock AI 的 Playwright/Edge 验收
 ```
 
 ---
@@ -154,6 +153,5 @@ PIC_BROWSER_FIXTURE=1 npm run test:browser  # 运行隔离模拟网络下的浏�
 ```bash
 npm test                                    # Unit and API integration tests
 npm run test:live                           # Live network collection verification (writes evidence/live.json)
-npm run test:browser                        # Playwright/Edge E2E verification against live network
-PIC_BROWSER_FIXTURE=1 npm run test:browser  # Isolated fixture-based browser E2E verification
+npm run test:browser  # Isolated Edge browser tests with fixture data and a loopback mock AI server
 ```

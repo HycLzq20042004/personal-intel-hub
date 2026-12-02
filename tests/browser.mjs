@@ -1,3 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { copyFile, readFile } from 'node:fs/promises';
+import { DEFAULT_SOURCES } from '../src/defaults.mjs';
+import { localAI } from './ai-mock.mjs';
 import { chromium } from 'playwright-core';
 import { tmpdir } from 'node:os';
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
@@ -13,7 +18,7 @@ cleanup.defer(() => rm(dataDir, { recursive: true, force: true }));
 const evidence = process.env.PIC_EVIDENCE_DIR || path.join(dataDir, 'evidence');
 await mkdir(evidence, { recursive: true });
 
-const synthetic = process.env.PIC_BROWSER_FIXTURE === '1';
+const synthetic = process.env.PIC_BROWSER_FIXTURE !== '0';
 const fixtureFetcher = async () => ({
   status: 200,
   url: 'https://api.github.com/repos/microsoft/vscode/releases',
@@ -28,6 +33,16 @@ const fixtureFetcher = async () => ({
   ),
 });
 
+// The supervised acceptance run starts with all three cold files. Reset only the
+// disposable copy to the empty fixture expected by the original browser cases.
+if (synthetic && process.env.PIC_BROWSER_COLD === '1') {
+  const file = path.join(dataDir,'intelligence.sqlite');
+  for (const suffix of ['','-wal','-shm']) await copyFile(path.join(root,'.overnight','backup-20261202','intelligence.sqlite'+suffix),file+suffix);
+  const fixture = new DatabaseSync(file);
+  try {
+    fixture.exec('BEGIN; DELETE FROM changes; DELETE FROM occurrences; DELETE FROM notifications; DELETE FROM items; DELETE FROM checks; DELETE FROM sources; COMMIT;');
+  } finally { fixture.close(); }
+}
 const serverOptions = {
   port: 0,
   dataDir,
@@ -296,6 +311,78 @@ try {
   pass('已过期卡片标签与详情交互');
 
   await route('diagnostics');
+  if (synthetic) {
+    await page.locator('#theme').selectOption('dark');
+    await page.reload();
+    assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+    await page.locator('#theme').selectOption('light');
+    assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+    await page.emulateMedia({colorScheme:'dark'});
+    await page.locator('#theme').selectOption('system');
+    assert.equal(await page.locator('html').evaluate(el=>getComputedStyle(el).colorScheme),'dark');
+    pass('深色、浅色、跟随系统及主题持久化');
+
+    const def = DEFAULT_SOURCES.find(s=>s.name==='HKPC Careers');
+    const sample=app.store.saveSource({...def,interval:60,notify:false});
+    await route('sources');
+    await page.getByRole('button',{name:'检查推荐配置差异'}).click();
+    await page.locator('[name="align-source"][value="'+sample.id+'"]').check();
+    await page.getByRole('button',{name:'应用所选推荐配置'}).click();
+    await page.locator('#modal').waitFor({state:'hidden'});
+    assert.equal(app.store.source(sample.id).interval,def.interval);
+    assert.equal(app.store.source(sample.id).notify,true);
+    pass('推荐配置差异弹窗对齐已选来源');
+
+    const mock=await localAI();cleanup.defer(mock.close);
+    await page.getByRole('button',{name:'配置 AI 分析'}).click();
+    const form=page.locator('#ai-form');
+    await form.locator('[name=enabled]').check();
+    await form.locator('[name=baseUrl]').fill(mock.baseUrl);
+    await form.locator('[name=model]').fill('fixture');
+    await form.locator('[name=apiKey]').fill(mock.key);
+    await form.locator('[name=profilePrompt]').fill(randomUUID());
+    await page.getByRole('button',{name:'测试 AI 连接'}).click();
+    await page.getByText('AI 连接成功',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'保存 AI 设置'}).click();
+    await page.locator('#modal').waitFor({state:'hidden'});
+    await page.getByRole('button',{name:'配置 AI 分析'}).click();
+    assert.equal(await form.locator('[name=apiKey]').inputValue(),'');
+    assert.equal(await form.locator('[name=profilePrompt]').inputValue(),'');
+    await page.locator('#modal [data-action=close-modal]').click();
+    pass('AI 草稿连接测试、保存与敏感字段隐藏');
+
+    await route('intelligence');
+    const target=app.store.items().items.find(item=>item.priority==='P1');
+    await page.locator('[data-action=detail][data-id="'+target.id+'"]').click();
+    await page.getByRole('button',{name:'分析此条情报'}).click();
+    await page.getByRole('button',{name:'采纳 P0'}).click();
+    await page.locator('#detail-status-line').getByText('P0 重要提醒').waitFor();
+    assert.equal(app.store.item(target.id).ai_score,89);
+    await page.getByRole('button',{name:'采纳建议标签'}).click();
+    await page.waitForFunction(()=>document.querySelector('#item-form [name=tags]')?.value.includes('硬件'));
+    await page.locator('#modal [data-action=close-modal]').click();
+    pass('单条 AI 摘要、原文对照与手动采纳 P0 和标签');
+
+    await page.locator('#batch-scope').selectOption('filtered');
+    page.once('dialog',dialog=>dialog.accept());
+    await page.getByRole('button',{name:'批量 AI 分析'}).click();
+    await page.locator('#toast').filter({hasText:'AI 分析完成'}).waitFor();
+    await page.locator('[data-filter=ai-high]').click();
+    await page.locator('#item-sort').selectOption('score');
+    await page.locator('.ai-preview').first().waitFor();
+    const download=page.waitForEvent('download');
+    await page.locator('#markdown-export').click();
+    const brief=await readFile(await (await download).path(),'utf8');
+    assert.ok(brief.includes('AI 相关度　89/100'));
+    assert.ok(brief.includes('ai-high'));
+    pass('按筛选批量分析、高分排序与 Markdown 文件下载');
+    for (const width of [390,1024]) {
+      await page.setViewportSize({width,height:900});
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+    }
+    pass('AI 结果在移动端与平板列表布局正常');
+    await route('diagnostics');
+  }
   await page.locator('#backup-file').setInputFiles({ name: 'backup.json', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify(app.store.exportData())) });
   await page.getByRole('button', { name: '执行导入', exact: true }).click();
