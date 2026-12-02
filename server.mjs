@@ -240,7 +240,7 @@ export async function startServer({
       }
 
       if (req.method === 'POST' && pathname === '/api/ai/test') {
-        const cfg = aiConfig(ai.config, input.ai ?? {});
+        const cfg = aiConfig(ai.config, input.ai ?? input);
         return send(200, await ai.submit([],cfg,true));
       }
       if (req.method === 'POST' && pathname === '/api/items/analyze-batch') {
@@ -369,7 +369,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     port,
     onClosed: () => process.exit(0),
     dataDir: process.env.PIC_DATA_DIR ? path.resolve(process.env.PIC_DATA_DIR) : undefined,
-    configDir: process.env.PIC_CONFIG_DIR || undefined,
+    configDir: process.env.PIC_CONFIG_DIR || root,
     seed: process.env.PIC_SEED !== '0',
     schedule: process.env.PIC_SCHEDULE !== '0',
   });

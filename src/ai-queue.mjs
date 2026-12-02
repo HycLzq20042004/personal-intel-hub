@@ -15,6 +15,7 @@ export class AnalysisQueue {
     this.active = new Set();
     this.ids = new Set();
     this.controller = new AbortController();
+    this.autoLimit = null;
   }
 
   usage() {
@@ -27,6 +28,7 @@ export class AnalysisQueue {
   stats() {
     const byStatus = this.store.db.prepare('SELECT ai_status, count(*) AS n FROM items GROUP BY ai_status').all();
     return { ...visibleAI(this.config), ...this.usage(), queued: this.queue.length, running: this.active.size,
+      autoLimit: this.autoLimit?.day === dayKey(this.now()) ? this.autoLimit : null,
       remaining: this.remaining(), counts: Object.fromEntries(byStatus.map(r => [r.ai_status,r.n])) };
   }
 
@@ -60,7 +62,7 @@ export class AnalysisQueue {
     });
     const promises = work.map(id => {
       if (id) this.ids.add(id);
-      const job = { id, cfg, ...Promise.withResolvers() };
+      const job = { id, cfg, savedConfig: this.config, ...Promise.withResolvers() };
       this.queue.push(job);
       return job.promise;
     });
@@ -73,7 +75,9 @@ export class AnalysisQueue {
 
   auto(ids) {
     if (!this.config.autoAnalyze || !this.ready(this.config) || this.controller.signal.aborted) return;
-    const accepted = ids.slice(0, Math.min(this.remaining(), 100 - this.queue.length));
+    const remaining = this.remaining();
+    if (ids.length > remaining) this.autoLimit = { day: dayKey(this.now()), status: 429, message: '自动分析达到今日配额。' };
+    const accepted = ids.slice(0, Math.min(remaining, 100 - this.queue.length));
     if (accepted.length) this.submit(accepted).catch(() => {});
   }
 
@@ -90,10 +94,10 @@ export class AnalysisQueue {
     }
   }
 
-  async run({ id, cfg }) {
+  async run({ id, cfg, savedConfig }) {
     const db = this.store.db;
     try {
-      if (this.controller.signal.aborted || (id && cfg !== this.config)) throw new PublicError('AI 配置已更改或服务已停止。');
+      if (this.controller.signal.aborted || savedConfig !== this.config) throw new PublicError('AI 配置已更改或服务已停止。');
       this.reserve();
       const item = id ? this.store.item(id) : { title: '连接测试', content: '返回一份简短中文分析。' };
       const result = await analyze(id ? cfg : { ...cfg, profilePrompt: '' }, item, this.controller.signal);

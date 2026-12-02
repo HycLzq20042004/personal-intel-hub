@@ -10,12 +10,13 @@ function endpoint(value) {
   let url;
   try { url = new URL(value); } catch { throw new PublicError('请输入完整的 AI Base URL。'); }
   const local = ['localhost','127.0.0.1','[::1]'].includes(url.hostname);
-  if (url.username || url.password || url.search || url.hash || url.port === '5189' ||
+  const explicitLoopback = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(value);
+  if ((local && !explicitLoopback) || url.username || url.password || url.search || url.hash || url.port === '5189' ||
       !(local ? ['http:', 'https:'].includes(url.protocol) : url.protocol === 'https:')) {
     throw new PublicError('AI 地址须为公网 HTTPS 或显式回环服务，禁止凭据、查询串与保留端口。');
   }
   if (!local) validateURL(url.href);
-  return { url, local };
+  return url;
 }
 
 export function aiConfig(previous = {}, patch = {}) {
@@ -31,8 +32,8 @@ export function aiConfig(previous = {}, patch = {}) {
     }
     cfg[key] = text;
   }
-  if (cfg.baseUrl) cfg.baseUrl = endpoint(cfg.baseUrl).url.href.replace(/\/+$/, '');
-  if (previous.baseUrl && cfg.baseUrl !== previous.baseUrl && !patch.apiKey?.trim()) cfg.apiKey = '';
+  if (cfg.baseUrl) cfg.baseUrl = endpoint(cfg.baseUrl).href.replace(/\/+$/, '');
+  if (cfg.baseUrl !== (previous.baseUrl || '') && !patch.apiKey?.trim()) cfg.apiKey = '';
   if (patch.clearKey === true) cfg.apiKey = '';
   if (patch.clearProfile === true) cfg.profilePrompt = '';
   for (const k of ['enabled','autoAnalyze']) if (k in patch) {
@@ -77,17 +78,18 @@ function parseAnalysis(raw, cfg) {
     if (typeof value !== 'string' || !value.trim()) fail();
     const text = value.trim();
     if ([cfg.apiKey,cfg.profilePrompt].some(secret => secret && text.includes(secret))) fail();
-    if (/截止|截至|最后期限|报名时间|deadline|apply by/i.test(text)) {
+    if (/截止|截至|最后期限|报名时间|deadline|apply by|\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b|\d{1,2}月\d{1,2}[日号]/i.test(text)) {
       throw new PublicError('AI 输出包含截止信息，请以原文日期为准。', 502);
     }
     return text.slice(0,max);
   };
+  if (![obj.summary,obj.reason].every(text => typeof text === 'string' && /\p{Script=Han}/u.test(text))) fail();
   return { summary: clean(obj.summary,1600), score: Math.max(0,Math.min(100,obj.score)), priority: obj.priority,
     reason: clean(obj.reason,600), tags: [...new Set(obj.tags.map(t => clean(t,60)))].slice(0,12) };
 }
 
 export async function analyze(cfg, item, cancellation) {
-  const { url } = endpoint(cfg.baseUrl);
+  const url = endpoint(cfg.baseUrl);
   url.pathname = url.pathname.replace(/\/+$/, '') + '/chat/completions';
   const signal = AbortSignal.any([cancellation, AbortSignal.timeout(cfg.timeoutMs)]);
   const body = JSON.stringify({ model: cfg.model, messages: [

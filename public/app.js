@@ -594,7 +594,7 @@ async function diagnostics(gen) {
         <div class="kv-item"><span>本地服务运行状态</span><b>已运行 ${mins} 分 ${secs} 秒 · 进行中检查 ${data.checksInFlight} 个</b></div>
         <div class="kv-item"><span>数据概览</span><b>来源 ${data.stats?.sourcesEnabled}/${data.stats?.sourcesTotal} · 情报 ${data.stats?.itemsTotal}（未读 ${data.stats?.itemsUnread}）</b></div>
       </div>
-      <p class="muted small">${data.scheduler ? '周期检查已开启（每 30 秒扫描到期来源）。' : '当前未开启周期检查。'}${esc(data.storage)}。AI ${data.ai.enabled ? '已启用' : '已关闭'} · 模型 ${esc(data.ai.model || '未设置')} · 今日 ${data.ai.used}/${data.ai.dailyLimit} · 已分析 ${data.ai.counts.done || 0} · 失败 ${data.ai.counts.failed || 0}。不安装系统常驻服务。</p>
+      <p class="muted small">${data.scheduler ? '周期检查已开启（每 30 秒扫描到期来源）。' : '当前未开启周期检查。'}${esc(data.storage)}。AI ${data.ai.enabled ? '已启用' : '已关闭'} · 模型 ${esc(data.ai.model || '未设置')} · 今日 ${data.ai.used}/${data.ai.dailyLimit} · 已分析 ${data.ai.counts.done || 0} · 失败 ${data.ai.counts.failed || 0}。${data.ai.autoLimit ? '429 · 自动分析达到今日配额。' : ''}不安装系统常驻服务。</p>
     </section>
 
     <section class="panel">

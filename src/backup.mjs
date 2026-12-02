@@ -111,6 +111,9 @@ export function restoreBackup(store, data) {
       };
       const label = `items[${i}]`;
       validate(item, { ...itemFields, sources: Array.isArray, changes: Array.isArray }, label);
+      if (item.ai_status === 'done' && [item.ai_score,item.ai_priority,item.ai_summary,item.ai_reason,item.ai_model,item.ai_updated_at].includes(null)) {
+        invalid(label + '.ai_status');
+      }
       if (contentDigest(item.title, item.content) !== item.content_hash) invalid(label + '.content_hash');
       const base = normalizeURL(item.url, { preserveHash: item.mode !== 'page' });
       if (item.canonical !== base && !(item.canonical.startsWith(base) && !base.includes('#') &&
