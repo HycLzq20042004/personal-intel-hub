@@ -20,6 +20,7 @@ export function markdownBrief(store, params) {
       '', '官方截止　' + (item.deadline ? markdownText(item.deadline) + '　依据 ' + link(item.deadline_evidence) : '未记录'));
     if (item.ai_status === 'done') lines.push('', 'AI 摘要　' + markdownText(item.ai_summary),
       '', 'AI 相关度　' + item.ai_score + '/100　' + markdownText(item.ai_reason));
+    else lines.push('', 'AI 分析　' + ({ none: '尚未分析', failed: '分析失败', pending: '等待结果' }[item.ai_status] || '尚未分析'));
   }
   return lines.join('\n') + '\n';
 }

@@ -52,6 +52,15 @@ export function sourceInput(input) {
   };
 }
 
+function validateListFilter(filter, allowSort = false) {
+  const fields = allowSort ? ['q','category','filter','sort'] : ['q','category','filter'];
+  const filters = ['unread','ignored','favorite','important','deadline','ai-high','ai-todo'];
+  if (!filter || typeof filter !== 'object' || Array.isArray(filter) ||
+      Object.entries(filter).some(([key,value]) => !fields.includes(key) || typeof value !== 'string') ||
+      (filter.category && !CATEGORIES.includes(filter.category)) || (filter.q && filter.q.length > 200) ||
+      (filter.filter && !filters.includes(filter.filter))) throw new PublicError('列表筛选条件无效。');
+}
+
 function itemFilter({ q = '', category = '', filter = '' }) {
   const clauses = ['1=1'];
   const values = [];
@@ -572,10 +581,11 @@ export class Store {
     const { where, values } = itemFilter({ q, category, filter });
     const latest = 'discovered_at DESC, id';
     const orders = {
+      default: 'priority, COALESCE(published_at,discovered_at) DESC, discovered_at DESC, id',
       latest, score: "CASE WHEN ai_status='done' THEN ai_score END DESC NULLS LAST, " + latest,
       deadline: 'CASE WHEN deadline IS NULL THEN 2 WHEN deadline < ? THEN 1 ELSE 0 END, deadline ASC, ' + latest,
     };
-    const key = sort || (filter === 'deadline' ? 'deadline' : 'latest');
+    const key = sort || (filter === 'deadline' ? 'deadline' : 'default');
     if (!Object.hasOwn(orders, key)) throw new PublicError('排序方式无效。');
     const orderBy = orders[key];
     const total = this.db.prepare(`SELECT count(*) AS n FROM items WHERE ${where}`).get(...values).n;
@@ -664,13 +674,8 @@ export class Store {
       }
       return [...new Set(input.ids)];
     }
-    const f = input.filter;
-    if (!f || typeof f !== 'object' || Array.isArray(f) || Object.keys(f).some(k =>
-      !['q','category','filter','sort'].includes(k) || typeof f[k] !== 'string') ||
-      (f.category && !CATEGORIES.includes(f.category)) || (f.filter && !['unread','ignored','favorite','important','deadline','ai-high','ai-todo'].includes(f.filter))) {
-      throw new PublicError('筛选条件无效。');
-    }
-    return this.matchingItems({ ...f, limit: 20 }).rows.map(r => r.id);
+    validateListFilter(input.filter, true);
+    return this.matchingItems({ ...input.filter, limit: 20 }).rows.map(r => r.id);
   }
 
   batchItems(input) {
@@ -689,12 +694,7 @@ export class Store {
       query = `SELECT id FROM items WHERE id IN (${values.map(() => '?').join(',')})`;
     } else {
       const f = input.filter;
-      if (!f || typeof f !== 'object' || Array.isArray(f) ||
-          Object.keys(f).some(k => !['category','filter','q'].includes(k) || typeof f[k] !== 'string') ||
-          (f.category && !CATEGORIES.includes(f.category)) || (f.q && f.q.length > 200) ||
-          (f.filter && !['unread','ignored','favorite','important','deadline','ai-high','ai-todo'].includes(f.filter))) {
-        throw new PublicError('列表筛选条件无效。');
-      }
+      validateListFilter(f);
       const match = itemFilter(f);
       query = `SELECT id FROM items WHERE ${match.where}`;
       values = match.values;

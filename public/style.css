@@ -3,6 +3,7 @@
 @media (prefers-color-scheme: dark) { :root:not([data-theme]) { color-scheme: dark; } }
 :root {
   color-scheme: light;
+  --on-accent: light-dark(white, #152019);
   --bg: light-dark(#f5f6f2, #152019);
   --surface: light-dark(#ffffff, #202e25);
   --ink: light-dark(#202f2a, #eaf1eb);
@@ -108,7 +109,7 @@ kbd {
 
 .primary {
   background: var(--green);
-  color: #ffffff;
+  color: var(--on-accent);
   border-color: var(--green);
 }
 
@@ -671,7 +672,7 @@ p {
 
 .tabs button.active {
   background: var(--green);
-  color: #ffffff;
+  color: var(--on-accent);
   border-color: var(--green);
 }
 
